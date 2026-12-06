@@ -257,7 +257,7 @@ class MainWindow(QMainWindow):
         self._status_pill.setObjectName("Badge")
         self._status_pill.setStyleSheet(
             "background: rgba(242,193,78,0.09); border: 1px solid rgba(242,193,78,0.25);"
-            "border-radius: 11px; color: #D9AE4D; font-size: 9px; padding: 5px 10px;"
+            "border-radius: 11px; color: #D9AE4D; padding: 5px 10px;"
         )
         header_row.addWidget(self._status_pill, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(header)
@@ -429,7 +429,7 @@ class MainWindow(QMainWindow):
 
         custom_label_row = QHBoxLayout()
         custom_label = QLabel("自定义关键词")
-        custom_label.setStyleSheet(f"color: {TEXT_SOFT}; font-size: 9px;")
+        custom_label.setObjectName("Soft")
         custom_label_row.addWidget(custom_label)
         custom_label_row.addStretch(1)
         self._style_summary = QLabel("")
@@ -784,7 +784,7 @@ class MainWindow(QMainWindow):
         self._status_pill.setText(text)
         self._status_pill.setStyleSheet(
             f"background: {bg}; border: 1px solid {border}; border-radius: 11px;"
-            f"color: {color}; font-size: 9px; padding: 5px 10px;"
+            f"color: {color}; padding: 5px 10px;"
         )
 
     def _sync_auto_ui(self) -> None:
@@ -907,9 +907,7 @@ class MainWindow(QMainWindow):
             self._resolution_note.setText(
                 "输入宽高后点击「应用」；只会使用不低于该尺寸的原图。"
             )
-            self._resolution_note.setStyleSheet(
-                f"color: {MUTED_DIM}; font-size: 9px;"
-            )
+            self._resolution_note.setStyleSheet("")
             return
         self._custom_resolution.hide()
         if kind == "auto":
@@ -960,7 +958,7 @@ class MainWindow(QMainWindow):
     def _update_resolution_note(self) -> None:
         width, height = self._target_resolution()
         monitor = self._monitor
-        color = MUTED_DIM
+        color = MUTED
         if self.settings.resolution_mode == "auto":
             text = (
                 f"跟随主屏 {monitor.width} × {monitor.height} 自动输出，不会放大低清图片。"
@@ -976,9 +974,7 @@ class MainWindow(QMainWindow):
         else:
             text = f"输出 {width} × {height}；只下载不低于该尺寸的原图，拒绝拉伸。"
         self._resolution_note.setText(text)
-        self._resolution_note.setStyleSheet(
-            f"color: {color}; font-size: 9px;"
-        )
+        self._resolution_note.setStyleSheet(f"color: {color};")
 
     def _start_keyword_timer(self) -> None:
         self._keyword_timer.start()

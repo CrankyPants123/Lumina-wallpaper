@@ -38,7 +38,10 @@ def _font_family() -> str:
 
 def apply_theme(app: QApplication) -> None:
     font = QFont(_font_family(), 10)
-    font.setHintingPreference(QFont.HintingPreference.PreferDefaultHinting)
+    # 保留平滑字形，避免 Windows 子像素抗锯齿在深色界面产生彩边。
+    font.setStyleStrategy(
+        QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.NoSubpixelAntialias
+    )
     app.setFont(font)
     app.setStyle("Fusion")
     app.setStyleSheet(stylesheet())
@@ -88,19 +91,19 @@ def stylesheet() -> str:
     QLabel#H2 {{
         color: {TEXT};
         font-size: 15px;
-        font-weight: 600;
+        font-weight: 700;
     }}
     QLabel#Muted {{
         color: {MUTED};
         font-size: 10px;
     }}
     QLabel#Hint {{
-        color: {MUTED_DIM};
-        font-size: 9px;
+        color: {MUTED};
+        font-size: 11px;
     }}
     QLabel#Soft {{
         color: {TEXT_SOFT};
-        font-size: 10px;
+        font-size: 11px;
     }}
     QLabel#Error {{
         color: {RED};
@@ -117,7 +120,7 @@ def stylesheet() -> str:
     QLabel#PhotoTitle {{
         color: {TEXT};
         font-size: 15px;
-        font-weight: 600;
+        font-weight: 700;
     }}
     QLabel a {{
         color: {TEXT_SOFT};
@@ -128,7 +131,7 @@ def stylesheet() -> str:
         border: 1px solid {BORDER};
         border-radius: 9px;
         color: {MUTED};
-        font-size: 9px;
+        font-size: 11px;
         padding: 3px 8px;
     }}
     QLabel#BadgeStrong {{
@@ -223,7 +226,7 @@ def stylesheet() -> str:
         border: 1px solid {BORDER};
         border-radius: 14px;
         color: {TEXT_SOFT};
-        font-size: 9px;
+        font-size: 11px;
         font-weight: 500;
         padding: 6px 7px;
     }}
@@ -262,7 +265,7 @@ def stylesheet() -> str:
         border: 1px solid transparent;
         border-radius: 7px;
         color: {MUTED};
-        font-size: 9px;
+        font-size: 11px;
         font-weight: 500;
         padding: 6px 6px;
     }}
@@ -299,7 +302,7 @@ def stylesheet() -> str:
         border: 1px solid {BORDER};
         border-radius: 8px;
         color: {TEXT};
-        font-size: 10px;
+        font-size: 11px;
         padding: 8px 10px;
         selection-background-color: #3C341C;
         selection-color: {TEXT};

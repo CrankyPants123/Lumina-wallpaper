@@ -81,6 +81,10 @@ def main() -> int:
         print("需要 Python 3.10 或更高版本。", file=sys.stderr)
         return 1
 
+    if sys.platform == "win32":
+        # Windows 默认字体后端仍可能使用 ClearType，FreeType 支持灰度抗锯齿。
+        os.environ.setdefault("QT_QPA_PLATFORM", "windows:fontengine=freetype")
+
     # 关键：必须在创建 QApplication 之前声明 DPI 感知，否则 4K 屏会被报告为逻辑分辨率。
     enable_dpi_awareness()
     setup_logging(debug="--debug" in sys.argv)
