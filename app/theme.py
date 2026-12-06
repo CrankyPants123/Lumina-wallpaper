@@ -356,11 +356,11 @@ def stylesheet() -> str:
     }}
     QLabel#Caption {{
         color: {p.muted};
-        font-size: 13px;
+        font-size: 12px;
     }}
     QLabel#PhotoTitle {{
         color: {p.text};
-        font-size: 19px;
+        font-size: 17px;
         font-weight: 700;
     }}
     QLabel a {{
@@ -372,7 +372,7 @@ def stylesheet() -> str:
         border: 1px solid {p.border};
         border-radius: 9px;
         color: {p.muted};
-        font-size: 14px;
+        font-size: 12px;
         padding: 3px 8px;
     }}
     QLabel#BadgeStrong {{

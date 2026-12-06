@@ -30,6 +30,9 @@ from PySide6.QtWidgets import (
     QAbstractButton,
     QButtonGroup,
     QFrame,
+    QGraphicsBlurEffect,
+    QGraphicsPixmapItem,
+    QGraphicsScene,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -266,6 +269,8 @@ class PreviewCard(QWidget):
         self._pixmap: QPixmap | None = None
         self._scaled: QPixmap | None = None
         self._scaled_size = QSize()
+        self._blurred: QPixmap | None = None
+        self._blurred_size = QSize()
         self._title = ""
         self._author = ""
         self._tag = "预览"
@@ -273,6 +278,8 @@ class PreviewCard(QWidget):
         self._loading = False
         self._angle = 0
         self._opacity = 1.0
+        self._hover_text = False
+        self.setMouseTracking(True)
         self._timer = QTimer(self)
         self._timer.setInterval(45)
         self._timer.timeout.connect(self._tick)
@@ -295,10 +302,13 @@ class PreviewCard(QWidget):
         self._pixmap = pixmap if pixmap and not pixmap.isNull() else None
         self._scaled = None
         self._scaled_size = QSize()
+        self._blurred = None
+        self._blurred_size = QSize()
         self._title = title
         self._author = author
         self._tag = tag
         self._has_photo = self._pixmap is not None
+        self._hover_text = False
         self.set_loading(False)
         if self._has_photo:
             self._fade.stop()
@@ -308,9 +318,12 @@ class PreviewCard(QWidget):
     def clear_photo(self) -> None:
         self._pixmap = None
         self._scaled = None
+        self._blurred = None
+        self._blurred_size = QSize()
         self._has_photo = False
         self._title = ""
         self._author = ""
+        self._hover_text = False
         self.set_loading(False)
         self.update()
 
@@ -337,7 +350,33 @@ class PreviewCard(QWidget):
     def resizeEvent(self, event) -> None:  # noqa: N802
         self._scaled = None
         self._scaled_size = QSize()
+        self._blurred = None
+        self._blurred_size = QSize()
         super().resizeEvent(event)
+
+    def _normal_text_zone(self) -> QRectF:
+        return QRectF(0, max(0, self.height() - 112), self.width(), min(112, self.height()))
+
+    def _hover_text_zone(self) -> QRectF:
+        return QRectF(0, self.height() * 0.36, self.width(), self.height() * 0.64)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        super().mouseMoveEvent(event)
+        if not self._has_photo:
+            return
+        position = event.position()
+        inside = self._normal_text_zone().contains(position) or (
+            self._hover_text and self._hover_text_zone().contains(position)
+        )
+        if inside != self._hover_text:
+            self._hover_text = inside
+            self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        if self._hover_text:
+            self._hover_text = False
+            self.update()
+        super().leaveEvent(event)
 
     def _rounded_path(self) -> QPainterPath:
         rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
@@ -463,10 +502,11 @@ class PreviewCard(QWidget):
         )
 
     def _paint_overlay(self, p: QPainter) -> None:
-        shade = QLinearGradient(0, self.height() * 0.45, 0, self.height())
-        shade.setColorAt(0.0, QColor(0, 0, 0, 0))
-        shade.setColorAt(1.0, QColor(0, 0, 0, 208))
-        p.fillRect(self.rect(), shade)
+        if not self._hover_text:
+            shade = QLinearGradient(0, self.height() * 0.45, 0, self.height())
+            shade.setColorAt(0.0, QColor(0, 0, 0, 0))
+            shade.setColorAt(1.0, QColor(0, 0, 0, 208))
+            p.fillRect(self.rect(), shade)
 
         # 左上角状态标签
         tag_text = self._tag or "预览"
@@ -483,31 +523,177 @@ class PreviewCard(QWidget):
         p.setPen(QColor("#F2F5F8"))
         p.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, tag_text)
 
-        # 底部标题 / 作者
+        if self._hover_text:
+            self._paint_full_text(p)
+            return
+
+        # 底部标题 / 作者：预览时使用较小字体并允许省略。
         p.setPen(QColor("#FFFFFF"))
         title_font = QFont(self.font())
-        title_font.setPixelSize(26)
+        title_font.setPixelSize(22)
         title_font.setWeight(QFont.Weight.Bold)
         p.setFont(title_font)
         metrics = QFontMetrics(title_font)
         available = max(80, self.width() - 44)
         title = metrics.elidedText(self._title or "Untitled", Qt.TextElideMode.ElideRight, available)
         p.drawText(
-            QRectF(22, self.height() - 74, available, 36),
+            QRectF(22, self.height() - 64, available, 30),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             title,
         )
 
         p.setPen(QColor(220, 227, 235, 185))
         author_font = QFont(self.font())
-        author_font.setPixelSize(14)
+        author_font.setPixelSize(12)
         p.setFont(author_font)
         author = f"Photo by {self._author}" if self._author else ""
         p.drawText(
-            QRectF(22, self.height() - 36, available, 24),
+            QRectF(22, self.height() - 32, available, 20),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             author,
         )
+
+    def _blurred_background(self) -> QPixmap | None:
+        if self._blurred is not None and self._blurred_size == self.size():
+            return self._blurred
+        if self._scaled is None or self._scaled.isNull():
+            return None
+        left = (self._scaled.width() - self.width()) // 2
+        top = (self._scaled.height() - self.height()) // 2
+        visible = self._scaled.copy(QRect(left, top, self.width(), self.height()))
+        if visible.isNull():
+            visible = self._scaled
+        # 先缩小再做小半径高斯模糊，最后放大；比全尺寸模糊快很多，也更柔和。
+        small_w = max(24, self.width() // 12)
+        small_h = max(24, self.height() // 12)
+        small = visible.scaled(
+            small_w,
+            small_h,
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        scene = QGraphicsScene()
+        item = QGraphicsPixmapItem(small)
+        blur = QGraphicsBlurEffect()
+        blur.setBlurRadius(3.2)
+        blur.setBlurHints(QGraphicsBlurEffect.BlurHint.QualityHint)
+        item.setGraphicsEffect(blur)
+        scene.addItem(item)
+        result = QPixmap(small.size())
+        result.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(result)
+        scene.render(
+            painter,
+            QRectF(result.rect()),
+            QRectF(small.rect()),
+        )
+        painter.end()
+        self._blurred = result.scaled(
+            self.size(),
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self._blurred_size = QSize(self.size())
+        return self._blurred
+
+    def _paint_full_text(self, p: QPainter) -> None:
+        """悬停时展开的完整标题图层。"""
+        inner_width = max(120, self.width() - 56)
+        title_font = QFont(self.font())
+        title_font.setPixelSize(18)
+        title_font.setWeight(QFont.Weight.Bold)
+        author_font = QFont(self.font())
+        author_font.setPixelSize(12)
+        title_metrics = QFontMetrics(title_font)
+        author_metrics = QFontMetrics(author_font)
+        author_text = f"Photo by {self._author}" if self._author else ""
+        author_height = author_metrics.height() if author_text else 0
+        # 最多占预览卡片的 72%，给标题留出足够的换行空间。
+        max_panel_height = max(110.0, self.height() * 0.72)
+        title_height = title_metrics.boundingRect(
+            0,
+            0,
+            inner_width,
+            10000,
+            int(
+                Qt.AlignmentFlag.AlignLeft.value
+                | Qt.AlignmentFlag.AlignTop.value
+                | Qt.TextFlag.TextWordWrap.value
+            ),
+            self._title or "Untitled",
+        ).height()
+        panel_height = min(max_panel_height, title_height + author_height + 32)
+        panel = QRectF(
+            16,
+            self.height() - panel_height - 16,
+            self.width() - 32,
+            panel_height,
+        )
+
+        panel_path = QPainterPath()
+        panel_path.addRoundedRect(panel, 14, 14)
+        p.save()
+        p.setClipPath(panel_path)
+        blurred = self._blurred_background()
+        if blurred is not None and not blurred.isNull():
+            p.drawPixmap(0, 0, blurred)
+        else:
+            p.fillRect(panel, QColor(7, 10, 14, 120))
+        # 半透明深色渐变压住模糊背景，保证浅色照片上的文字可读，
+        # 但不使用完全不透明的纯黑。
+        tint = QLinearGradient(0, panel.top(), 0, panel.bottom())
+        tint.setColorAt(0.0, QColor(8, 11, 15, 86))
+        tint.setColorAt(1.0, QColor(8, 11, 15, 138))
+        p.fillRect(panel, tint)
+        p.restore()
+
+        p.setPen(QPen(QColor(255, 255, 255, 44), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(panel, 14, 14)
+        accent = QColor(theme.current().accent)
+        p.setPen(QPen(accent, 2))
+        p.drawLine(
+            QPoint(int(panel.left() + 18), int(panel.top() + 1)),
+            QPoint(int(panel.right() - 18), int(panel.top() + 1)),
+        )
+
+        p.setFont(title_font)
+        title_rect = QRectF(
+            panel.left() + 16,
+            panel.top() + 14,
+            panel.width() - 32,
+            max(20.0, panel.height() - author_height - 30),
+        )
+        title_flags = int(
+            Qt.AlignmentFlag.AlignLeft.value
+            | Qt.AlignmentFlag.AlignTop.value
+            | Qt.TextFlag.TextWordWrap.value
+        )
+        p.setPen(QColor(0, 0, 0, 120))
+        p.drawText(title_rect.translated(1, 2), title_flags, self._title or "Untitled")
+        p.setPen(QColor("#FFFFFF"))
+        p.drawText(title_rect, title_flags, self._title or "Untitled")
+
+        if author_text:
+            p.setFont(author_font)
+            author_rect = QRectF(
+                panel.left() + 16,
+                panel.bottom() - author_height - 12,
+                panel.width() - 32,
+                author_height,
+            )
+            p.setPen(QColor(0, 0, 0, 100))
+            p.drawText(
+                author_rect.translated(1, 1),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                author_text,
+            )
+            p.setPen(QColor(220, 227, 235, 220))
+            p.drawText(
+                author_rect,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                author_text,
+            )
 
     def _paint_loading(self, p: QPainter) -> None:
         palette = theme.current()
