@@ -1,0 +1,187 @@
+name: Build Windows release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to upload assets to"
+        required: true
+        default: "v1.0.0"
+        type: string
+      source_ref:
+        description: "Git ref to build from (branch or tag)"
+        required: true
+        default: "master"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build installer and portable zip
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      TARGET_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+    steps:
+      - name: Validate release tag
+        shell: pwsh
+        run: |
+          $tag = "$env:TARGET_TAG".Trim()
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw "No release tag was provided."
+          }
+          $version = $tag -replace '^[vV]', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Release tag must look like v1.2.3, got '$tag'."
+          }
+          "TARGET_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Building Windows assets for $tag (version $version)"
+
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.source_ref }}
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install Python dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Run tests
+        shell: pwsh
+        run: python -m pytest -q
+
+      - name: Build PyInstaller app
+        shell: pwsh
+        run: python -m PyInstaller --noconfirm --clean LuminaWallpaper.spec
+
+      - name: Verify app build
+        shell: pwsh
+        run: |
+          $exe = "dist\LuminaWallpaper\LuminaWallpaper.exe"
+          if (-not (Test-Path -LiteralPath $exe)) {
+            throw "PyInstaller did not produce $exe"
+          }
+          Get-Item -LiteralPath $exe | Format-List FullName,Length,LastWriteTime
+
+      - name: Ensure Inno Setup
+        shell: pwsh
+        run: |
+          $pf86 = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
+          $pf = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+          $candidates = @(
+            (Join-Path $pf86 "Inno Setup 6\ISCC.exe"),
+            (Join-Path $pf "Inno Setup 6\ISCC.exe"),
+            (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+          )
+          $iscc = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "Inno Setup not found; installing via Chocolatey..."
+            choco install innosetup --no-progress -y
+            $iscc = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            $candidate = Get-ChildItem -Path $pf86, $pf -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1
+            if ($candidate) { $iscc = $candidate.FullName }
+          }
+          if (-not $iscc) {
+            throw "Inno Setup compiler (ISCC.exe) was not found."
+          }
+          "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using $iscc"
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "dist\installer" | Out-Null
+          & $env:ISCC_PATH "/DMyAppVersion=$env:VERSION" "installer\LuminaWallpaper.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup failed with exit code $LASTEXITCODE"
+          }
+          $installer = Get-ChildItem "dist\installer\LuminaWallpaper-Setup-*.exe" |
+            Select-Object -First 1
+          if (-not $installer) {
+            throw "Installer executable was not created."
+          }
+          Get-Item -LiteralPath $installer.FullName | Format-List FullName,Length,LastWriteTime
+
+      - name: Create portable zip and checksums
+        shell: pwsh
+        run: |
+          $portable = "dist\LuminaWallpaper-$env:VERSION-portable.zip"
+          Compress-Archive -Path "dist\LuminaWallpaper" -DestinationPath $portable -CompressionLevel Optimal -Force
+
+          $installer = Get-ChildItem "dist\installer\LuminaWallpaper-Setup-*.exe" |
+            Select-Object -First 1
+          $files = @($installer, (Get-Item -LiteralPath $portable))
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          $lines | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
+          Get-Content "dist\SHA256SUMS.txt"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LuminaWallpaper-Windows-${{ env.VERSION }}
+          path: |
+            dist/installer/*.exe
+            dist/*-portable.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Attach assets to GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:TARGET_TAG --json tagName | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            throw "GitHub release '$env:TARGET_TAG' was not found. Publish the release first."
+          }
+
+          $installer = Get-ChildItem "dist\installer\LuminaWallpaper-Setup-*.exe" |
+            Select-Object -First 1
+          $portable = Get-Item -LiteralPath "dist\LuminaWallpaper-$env:VERSION-portable.zip"
+          $checksums = Get-Item -LiteralPath "dist\SHA256SUMS.txt"
+
+          gh release upload $env:TARGET_TAG $installer.FullName $portable.FullName $checksums.FullName --clobber
+          if ($LASTEXITCODE -ne 0) {
+            throw "Uploading release assets failed."
+          }
+
+      - name: Write job summary
+        shell: pwsh
+        run: |
+          @"
+          ### Windows release assets uploaded
+
+          - Tag: `${{ env.TARGET_TAG }}`
+          - Version: `${{ env.VERSION }}`
+          - Installer: `LuminaWallpaper-Setup-${{ env.VERSION }}.exe`
+          - Portable: `LuminaWallpaper-${{ env.VERSION }}-portable.zip`
+          - Checksums: `SHA256SUMS.txt`
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
