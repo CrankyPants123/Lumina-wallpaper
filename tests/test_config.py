@@ -10,6 +10,7 @@ def test_defaults():
     assert settings.selected_styles == list(DEFAULT_STYLES)
     assert settings.interval == "daily"
     assert settings.resolution_mode == "auto"
+    assert settings.appearance_mode == "system"
 
 
 def test_masked_key():
@@ -32,6 +33,7 @@ def test_roundtrip(tmp_path):
         resolution_height=1440,
         interval="weekly",
         auto_rotate=False,
+        appearance_mode="light",
     )
     save_settings(settings, path)
     loaded = load_settings(path)
@@ -42,6 +44,7 @@ def test_roundtrip(tmp_path):
     assert loaded.resolution_width == 3440
     assert loaded.interval == "weekly"
     assert loaded.auto_rotate is False
+    assert loaded.appearance_mode == "light"
 
 
 def test_invalid_values_are_normalized():
@@ -52,6 +55,7 @@ def test_invalid_values_are_normalized():
             "resolution_width": -50,
             "resolution_height": "abc",
             "auto_rotate": "yes",
+            "appearance_mode": "sepia",
             "last_photo": "nope",
             "unknown_field": 1,
         }
@@ -61,6 +65,7 @@ def test_invalid_values_are_normalized():
     assert settings.resolution_width == 0
     assert settings.resolution_height == 0
     assert settings.auto_rotate is True
+    assert settings.appearance_mode == "system"
     assert settings.last_photo is None
 
 

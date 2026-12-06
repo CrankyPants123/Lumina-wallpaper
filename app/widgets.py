@@ -38,15 +38,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .theme import (
-    ACCENT,
-    BORDER,
-    MUTED,
-    MUTED_DIM,
-    SURFACE,
-    SURFACE_2,
-    TEXT,
-)
+from . import theme
+from .icons import app_icon
 
 
 class FlowLayout(QLayout):
@@ -157,17 +150,18 @@ class Switch(QAbstractButton):
         return QSize(42, 24)
 
     def paintEvent(self, event) -> None:  # noqa: N802
+        palette = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         track = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
-        off = QColor("#2A333E")
-        on = QColor(ACCENT)
+        off = QColor(palette.switch_off)
+        on = QColor(palette.accent)
         color = QColor(
             int(off.red() + (on.red() - off.red()) * self._position),
             int(off.green() + (on.green() - off.green()) * self._position),
             int(off.blue() + (on.blue() - off.blue()) * self._position),
         )
-        painter.setPen(QPen(QColor(BORDER), 1))
+        painter.setPen(QPen(QColor(palette.border), 1))
         painter.setBrush(color)
         painter.drawRoundedRect(track, 12, 12)
         margin = 3.0
@@ -176,7 +170,13 @@ class Switch(QAbstractButton):
         x = margin + travel * self._position
         knob = QRectF(x, margin, diameter, diameter)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#FFFFFF") if self._position > 0.45 else QColor("#C5CEDA"))
+        painter.setBrush(
+            QColor(
+                palette.switch_knob_on
+                if self._position > 0.45
+                else palette.switch_knob_off
+            )
+        )
         painter.drawEllipse(knob)
 
 
@@ -246,37 +246,14 @@ class LogoMark(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(0, 0, self.width(), self.height())
-        path = QPainterPath()
-        path.addRoundedRect(rect, self.width() * 0.3, self.width() * 0.3)
-        gradient = QLinearGradient(0, 0, self.width(), self.height())
-        gradient.setColorAt(0.0, QColor("#202838"))
-        gradient.setColorAt(1.0, QColor("#11161D"))
-        p.fillPath(path, gradient)
-        p.setPen(QPen(QColor(255, 255, 255, 18), 1))
-        p.drawPath(path)
-
-        sun = QRectF(self.width() * 0.57, self.height() * 0.19, self.width() * 0.23, self.width() * 0.23)
-        p.setBrush(QColor(ACCENT))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(sun)
-
-        mountain = QPainterPath()
-        mountain.moveTo(self.width() * 0.14, self.height() * 0.73)
-        mountain.lineTo(self.width() * 0.39, self.height() * 0.39)
-        mountain.lineTo(self.width() * 0.55, self.height() * 0.58)
-        mountain.lineTo(self.width() * 0.68, self.height() * 0.45)
-        mountain.lineTo(self.width() * 0.88, self.height() * 0.73)
-        mountain.closeSubpath()
-        p.setBrush(QColor("#E8EDF4"))
-        p.drawPath(mountain)
-
-        p.setBrush(QColor(255, 255, 255, 40))
-        p.drawRoundedRect(
-            QRectF(self.width() * 0.14, self.height() * 0.78, self.width() * 0.72, max(1.4, self.height() * 0.035)),
-            2,
-            2,
-        )
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        dpr = max(1.0, self.devicePixelRatioF())
+        physical = max(16, round(self._size * dpr))
+        pixmap = app_icon().pixmap(physical, physical)
+        if pixmap.isNull():
+            return
+        pixmap.setDevicePixelRatio(dpr)
+        p.drawPixmap(0, 0, pixmap)
 
 
 class PreviewCard(QWidget):
@@ -369,13 +346,14 @@ class PreviewCard(QWidget):
         return path
 
     def paintEvent(self, event) -> None:  # noqa: N802
+        palette = theme.current()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         path = self._rounded_path()
         p.save()
         p.setClipPath(path)
-        p.fillPath(path, QColor(SURFACE))
+        p.fillPath(path, QColor(palette.surface))
         if self._has_photo and self._pixmap:
             if self._scaled is None or self._scaled_size != self.size():
                 self._scaled = self._pixmap.scaled(
@@ -397,26 +375,33 @@ class PreviewCard(QWidget):
         if self._loading:
             self._paint_loading(p)
         p.restore()
-        p.setPen(QPen(QColor(255, 255, 255, 18), 1))
+        p.setPen(QPen(QColor(palette.border_light), 1))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
 
     def _paint_placeholder(self, p: QPainter) -> None:
+        palette = theme.current()
         gradient = QLinearGradient(0, 0, self.width(), self.height())
-        gradient.setColorAt(0.0, QColor("#131A23"))
-        gradient.setColorAt(0.55, QColor("#10151C"))
-        gradient.setColorAt(1.0, QColor("#0C1015"))
+        gradient.setColorAt(0.0, QColor(palette.placeholder_top))
+        gradient.setColorAt(0.55, QColor(palette.placeholder_mid))
+        gradient.setColorAt(1.0, QColor(palette.placeholder_bottom))
         p.fillRect(self.rect(), gradient)
 
         # 远景光晕
         glow = QRadialGradient(self.width() * 0.73, self.height() * 0.30, self.width() * 0.42)
-        glow.setColorAt(0.0, QColor(242, 193, 78, 48))
-        glow.setColorAt(1.0, QColor(242, 193, 78, 0))
+        glow_color = QColor(palette.accent)
+        glow_color.setAlpha(48)
+        transparent = QColor(palette.accent)
+        transparent.setAlpha(0)
+        glow.setColorAt(0.0, glow_color)
+        glow.setColorAt(1.0, transparent)
         p.fillRect(self.rect(), glow)
 
         sun = QRectF(self.width() * 0.67, self.height() * 0.25, 76, 76)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(242, 193, 78, 210))
+        sun_color = QColor(palette.accent)
+        sun_color.setAlpha(210)
+        p.setBrush(sun_color)
         p.drawEllipse(sun)
 
         back = QPainterPath()
@@ -428,7 +413,7 @@ class PreviewCard(QWidget):
         back.lineTo(self.width() + 30, self.height() + 20)
         back.lineTo(-30, self.height() + 20)
         back.closeSubpath()
-        p.setBrush(QColor("#19222C"))
+        p.setBrush(QColor(palette.placeholder_far))
         p.drawPath(back)
 
         front = QPainterPath()
@@ -441,13 +426,13 @@ class PreviewCard(QWidget):
         front.lineTo(self.width() + 20, self.height() * 0.69)
         front.lineTo(self.width() + 20, self.height() + 10)
         front.closeSubpath()
-        p.setBrush(QColor("#101720"))
+        p.setBrush(QColor(palette.placeholder_near))
         p.drawPath(front)
 
-        p.setPen(QColor(255, 255, 255, 26))
+        p.setPen(QColor(palette.placeholder_line))
         p.drawLine(36, int(self.height() * 0.86), self.width() - 36, int(self.height() * 0.86))
 
-        p.setPen(QColor(TEXT))
+        p.setPen(QColor(palette.text))
         title_font = QFont(self.font())
         title_font.setPixelSize(25)
         title_font.setWeight(QFont.Weight.Bold)
@@ -455,7 +440,7 @@ class PreviewCard(QWidget):
         title_rect = QRectF(36, self.height() * 0.55, self.width() - 72, 36)
         p.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "你的下一张桌面风景")
 
-        p.setPen(QColor(MUTED))
+        p.setPen(QColor(palette.muted))
         sub_font = QFont(self.font())
         sub_font.setPixelSize(16)
         p.setFont(sub_font)
@@ -470,7 +455,7 @@ class PreviewCard(QWidget):
         tag_font.setPixelSize(13)
         tag_font.setWeight(QFont.Weight.DemiBold)
         p.setFont(tag_font)
-        p.setPen(QColor(MUTED_DIM))
+        p.setPen(QColor(palette.placeholder_brand))
         p.drawText(
             QRectF(36, 30, 200, 20),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
@@ -525,10 +510,13 @@ class PreviewCard(QWidget):
         )
 
     def _paint_loading(self, p: QPainter) -> None:
+        palette = theme.current()
         p.fillRect(self.rect(), QColor(7, 10, 14, 150))
         center = QPoint(self.width() // 2, self.height() // 2 - 10)
         rect = QRectF(center.x() - 17, center.y() - 17, 34, 34)
-        pen = QPen(QColor(242, 193, 78, 230), 3)
+        pen_color = QColor(palette.accent)
+        pen_color.setAlpha(230)
+        pen = QPen(pen_color, 3)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -536,7 +524,8 @@ class PreviewCard(QWidget):
         p.setPen(QPen(QColor(255, 255, 255, 70), 3))
         p.drawArc(rect, int((-self._angle + 125) * 16), int(235 * 16))
 
-        p.setPen(QColor(TEXT))
+        # 遮罩始终是深色的，文字不能跟随浅色主题变黑。
+        p.setPen(QColor("#F2F5F8"))
         font = QFont(self.font())
         font.setPixelSize(14)
         p.setFont(font)
@@ -584,33 +573,17 @@ class Toast(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setWordWrap(True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.setStyleSheet(
-            f"""
-            QLabel#Toast {{
-                background: {SURFACE_2};
-                border: 1px solid {BORDER};
-                border-radius: 9px;
-                color: {TEXT};
-                font-size: 14px;
-                padding: 9px 16px;
-            }}
-            """
-        )
+        self.apply_theme()
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.hide)
         self.hide()
 
-    def show_message(self, text: str, kind: str = "info", duration_ms: int = 3400) -> None:
-        color = {"error": "#F07178", "success": "#69D19B"}.get(kind, TEXT)
-        border = {
-            "error": "rgba(240,113,120,0.45)",
-            "success": "rgba(105,209,155,0.40)",
-        }.get(kind, BORDER)
-        self.setStyleSheet(
-            f"""
+    def _style(self, color: str, border: str) -> str:
+        palette = theme.current()
+        return f"""
             QLabel#Toast {{
-                background: {SURFACE_2};
+                background: {palette.surface_2};
                 border: 1px solid {border};
                 border-radius: 9px;
                 color: {color};
@@ -618,7 +591,23 @@ class Toast(QLabel):
                 padding: 9px 16px;
             }}
             """
-        )
+
+    def apply_theme(self) -> None:
+        palette = theme.current()
+        self.setStyleSheet(self._style(palette.text, palette.border))
+
+    def show_message(self, text: str, kind: str = "info", duration_ms: int = 3400) -> None:
+        palette = theme.current()
+        if kind == "error":
+            color = palette.red
+            border = theme.rgba(palette.red, 0.45)
+        elif kind == "success":
+            color = palette.green
+            border = theme.rgba(palette.green, 0.40)
+        else:
+            color = palette.text
+            border = palette.border
+        self.setStyleSheet(self._style(color, border))
         self.setText(text)
         self._reposition()
         self.show()

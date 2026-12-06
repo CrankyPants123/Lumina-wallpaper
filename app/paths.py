@@ -28,6 +28,7 @@ CONFIG_FILE = DATA_DIR / "config.json"
 CACHE_DIR = DATA_DIR / "cache"
 WALLPAPER_DIR = CACHE_DIR / "wallpapers"
 PREVIEW_DIR = CACHE_DIR / "previews"
+FAVORITES_DIR = DATA_DIR / "favorites"
 LOG_FILE = DATA_DIR / "lumina.log"
 
 

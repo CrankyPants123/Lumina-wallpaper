@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any
 
 from PIL import Image, ImageOps
 
+from .history import HistoryEntry, remove_cached_wallpaper, restore_cached_wallpaper, save_photo_info
 from .paths import WALLPAPER_DIR
 from .unsplash import (
     NoSuitablePhoto,
@@ -104,6 +106,12 @@ def prepare_wallpaper(
             pass
         raise WallpaperError("壁纸文件写入失败，请检查磁盘空间。") from exc
 
+    summary = photo_summary(photo)
+    try:
+        save_photo_info(final_path, summary)
+    except OSError:
+        LOGGER.debug("无法保存壁纸信息：%s", final_path, exc_info=True)
+
     # 只有确认图片已成功写入，才上报并更换桌面。
     client.trigger_download(photo)
     apply_wallpaper(final_path)
@@ -115,11 +123,77 @@ def prepare_wallpaper(
         "source_width": source_width,
         "source_height": source_height,
         "applied_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "photo": photo_summary(photo),
+        "photo": summary,
     }
     prune_wallpapers(target_dir, keep=KEEP_WALLPAPERS, current=final_path)
     LOGGER.info("壁纸已应用：%s", final_path)
     return metadata
+
+
+def apply_history_wallpaper(
+    entry: HistoryEntry,
+    cache: Path = WALLPAPER_DIR,
+) -> dict[str, Any]:
+    """将历史原图应用到桌面，保留缓存路径和照片信息。"""
+    converted = None
+    try:
+        path = restore_cached_wallpaper(entry, cache)
+        with Image.open(path) as image:
+            if image.format == "JPEG" and image.getexif().get(274, 1) == 1:
+                width, height = image.size
+                image.verify()
+            else:
+                image = ImageOps.exif_transpose(image)
+                width, height = image.size
+                desktop_dir = cache.parent / "desktop"
+                desktop_dir.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(
+                    prefix="history-", suffix=".jpg", dir=desktop_dir, delete=False
+                ) as output:
+                    converted = Path(output.name)
+                    image.convert("RGB").save(output, format="JPEG", quality=95)
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        if converted is not None:
+            converted.unlink(missing_ok=True)
+        raise WallpaperError("无法读取或转换这张本地图片，请检查文件是否可用。") from exc
+
+    try:
+        apply_wallpaper(converted or path)
+    except WallpaperError:
+        if converted is not None:
+            converted.unlink(missing_ok=True)
+        raise
+    if converted is not None:
+        for previous in converted.parent.glob("history-*.jpg"):
+            if previous != converted:
+                try:
+                    previous.unlink()
+                except OSError:
+                    LOGGER.debug("无法清理旧的桌面转换图片：%s", previous, exc_info=True)
+
+    info = entry.photo
+    title = str(info.get("title") or "")
+    if not title:
+        title = "本地壁纸" if path.name.startswith("lumina-") else path.stem
+    author = str(info.get("author") or "")
+    author_url = str(info.get("author_url") or "")
+    photo_url = str(info.get("photo_url") or "")
+    return {
+        "file": str(path),
+        "width": width,
+        "height": height,
+        "photo": {
+            "description": title,
+            "local_only": not author,
+            "user": {
+                "name": author,
+                "link": author_url if author_url.startswith("https://unsplash.com/") else "",
+            },
+            "links": {
+                "html": photo_url if photo_url.startswith("https://unsplash.com/") else "https://unsplash.com/",
+            },
+        },
+    }
 
 
 def apply_wallpaper(path: Path) -> None:
@@ -173,7 +247,7 @@ def prune_wallpapers(directory: Path, keep: int = KEEP_WALLPAPERS, current: Path
         try:
             if current_resolved and old.resolve() == current_resolved:
                 continue
-            old.unlink()
+            remove_cached_wallpaper(old)
         except OSError:
             LOGGER.debug("清理旧壁纸失败: %s", old)
 

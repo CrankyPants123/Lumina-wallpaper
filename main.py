@@ -90,7 +90,6 @@ def main() -> int:
     logger = logging.getLogger("lumina")
 
     from PySide6.QtCore import Qt, QTimer
-    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication, QMessageBox
 
     try:
@@ -121,17 +120,15 @@ def main() -> int:
     setup_logging(debug="--debug" in sys.argv)
     logger.info("流光壁纸 v%s 启动", __version__)
 
-    from app.paths import resource_path
-    from app.theme import apply_theme
+    from app.icons import app_icon
     from app.tray import TrayController
     from app.config import load_settings
     from app.main_window import MainWindow
 
-    icon = QIcon(str(resource_path("icon.png")))
+    icon = app_icon()
     if not icon.isNull():
         app.setWindowIcon(icon)
 
-    apply_theme(app)
     _install_exception_hook()
 
     settings = load_settings()

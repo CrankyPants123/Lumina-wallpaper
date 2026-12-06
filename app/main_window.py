@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from PySide6.QtCore import QLocale, Qt, QThreadPool, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -30,11 +30,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__
+from . import __version__, theme
 from .autostart import set_enabled as set_autostart
-from .config import Settings, save_settings
+from .config import APPEARANCE_MODES, Settings, save_settings
 from .display import Monitor, primary_monitor
-from .paths import WALLPAPER_DIR, ensure_dirs, resource_path
+from .history import HistoryEntry, remove_cached_wallpaper
+from .history_page import HistoryPage
+from .icons import app_icon
+from .paths import WALLPAPER_DIR, ensure_dirs
 from .scheduler import humanize_next, is_due, retry_at
 from .styles import (
     INTERVAL_HINTS,
@@ -42,7 +45,6 @@ from .styles import (
     RESOLUTION_PRESETS,
     STYLE_PRESETS,
 )
-from .theme import GREEN, MUTED, MUTED_DIM, RED, TEXT_SOFT
 from .unsplash import (
     PhotoCandidate,
     UnsplashClient,
@@ -52,7 +54,8 @@ from .unsplash import (
     photographer_name,
     with_attribution,
 )
-from .wallpaper import human_bytes, open_in_explorer, prepare_wallpaper
+from .unsplash_guide import UnsplashGuideDialog
+from .wallpaper import apply_history_wallpaper, human_bytes, open_in_explorer, prepare_wallpaper
 from .widgets import (
     ElidedLabel,
     LogoMark,
@@ -65,6 +68,7 @@ from .widgets import (
 from .workers import Worker
 
 LOGGER = logging.getLogger(__name__)
+_DISCOVER_PAGE, _HISTORY_PAGE, _SETTINGS_PAGE = range(3)
 
 _KEYWORD_FIELD_TEXT = {
     QLocale.Language.English: ("Custom keywords", "e.g. misty forest, long exposure"),
@@ -108,6 +112,11 @@ def _hint(text: str) -> QLabel:
     return label
 
 
+def _colorref(color: str) -> int:
+    value = QColor(color)
+    return value.red() | (value.green() << 8) | (value.blue() << 16)
+
+
 class MainWindow(QMainWindow):
     def __init__(
         self,
@@ -128,11 +137,14 @@ class MainWindow(QMainWindow):
         self.tray: Any | None = None
 
         self._monitor: Monitor = primary_monitor()
+        self._resolved_appearance = theme.apply_theme(
+            QApplication.instance(), self.settings.appearance_mode
+        )
 
         self.setWindowTitle("流光壁纸 · Unsplash")
         self.setMinimumSize(1080, 720)
         self.resize(1200, 800)
-        self.setWindowIcon(QIcon(str(resource_path("icon.png"))))
+        self.setWindowIcon(app_icon())
 
         self._keyword_timer = QTimer(self)
         self._keyword_timer.setSingleShot(True)
@@ -141,14 +153,29 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._toast = Toast(self)
+        self._history_page.message.connect(self._toast.show_message)
         self._load_initial_state()
         self._sync_all()
+
+        try:
+            QApplication.instance().styleHints().colorSchemeChanged.connect(
+                self._on_system_color_scheme_changed
+            )
+        except (AttributeError, TypeError):
+            LOGGER.debug("当前 Qt 不支持系统配色变化通知", exc_info=True)
 
         self._schedule_timer = QTimer(self)
         self._schedule_timer.setInterval(20_000)
         self._schedule_timer.timeout.connect(self._check_schedule)
         self._schedule_timer.start()
         QTimer.singleShot(1800, self._check_schedule)
+
+        # Qt 在部分 Windows 主题组合下不会发出 colorSchemeChanged；
+        # 轮询一次注册表，确保“跟随系统”能真正自动切换。
+        self._appearance_timer = QTimer(self)
+        self._appearance_timer.setInterval(3_000)
+        self._appearance_timer.timeout.connect(self._poll_system_appearance)
+        self._appearance_timer.start()
 
         if settings.auto_rotate and settings.has_key and not settings.next_change_at:
             settings.apply_interval(settings.interval)
@@ -167,8 +194,11 @@ class MainWindow(QMainWindow):
 
         self._pages = QStackedWidget()
         self._pages.addWidget(self._build_discover_page())
+        self._history_page = HistoryPage(self.settings)
+        self._history_page.wallpaper_requested.connect(self._apply_history_entry)
+        self._pages.insertWidget(_HISTORY_PAGE, self._history_page)
         self._pages.addWidget(self._build_settings_page())
-        self._pages.setCurrentIndex(0)
+        self._pages.setCurrentIndex(_DISCOVER_PAGE)
         layout.addWidget(self._pages, 1)
 
         self._center_on_screen()
@@ -209,7 +239,7 @@ class MainWindow(QMainWindow):
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
         self._nav_buttons: list[QPushButton] = []
-        for index, text in enumerate(("发现", "设置")):
+        for index, text in enumerate(("发现", "历史", "设置")):
             button = QPushButton(text)
             button.setProperty("variant", "nav")
             button.setCheckable(True)
@@ -218,7 +248,7 @@ class MainWindow(QMainWindow):
             self._nav_group.addButton(button, index)
             self._nav_buttons.append(button)
             layout.addWidget(button)
-        self._nav_buttons[0].setChecked(True)
+        self._nav_buttons[_DISCOVER_PAGE].setChecked(True)
         self._nav_group.idClicked.connect(self._switch_page)
 
         layout.addStretch(1)
@@ -230,11 +260,12 @@ class MainWindow(QMainWindow):
         card_layout.setSpacing(5)
         top = QHBoxLayout()
         top.setSpacing(6)
+        palette = theme.current()
         self._sidebar_dot = QLabel("●")
-        self._sidebar_dot.setStyleSheet(f"color: {MUTED_DIM}; font-size: 13px;")
+        self._sidebar_dot.setStyleSheet(f"color: {palette.muted_dim}; font-size: 13px;")
         self._sidebar_interval = QLabel("每天")
         self._sidebar_interval.setStyleSheet(
-            f"color: {TEXT_SOFT}; font-size: 13px; font-weight: 600;"
+            f"color: {palette.text_soft}; font-size: 13px; font-weight: 600;"
         )
         top.addWidget(self._sidebar_dot)
         top.addWidget(self._sidebar_interval)
@@ -283,10 +314,6 @@ class MainWindow(QMainWindow):
         header, header_row = self._page_header("发现", "让每一次解锁，都遇见新的风景。")
         self._status_pill = QLabel("●  未连接")
         self._status_pill.setObjectName("Badge")
-        self._status_pill.setStyleSheet(
-            "background: rgba(242,193,78,0.09); border: 1px solid rgba(242,193,78,0.25);"
-            "border-radius: 11px; color: #D9AE4D; padding: 5px 10px;"
-        )
         header_row.addWidget(self._status_pill, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(header)
 
@@ -365,10 +392,10 @@ class MainWindow(QMainWindow):
         top.addWidget(title)
         top.addWidget(subtitle)
         top.addStretch(1)
-        link = QPushButton("获取 Access Key  ↗")
+        link = QPushButton("如何获取 Access Key？  ↗")
         link.setObjectName("LinkButton")
         link.setCursor(Qt.CursorShape.PointingHandCursor)
-        link.clicked.connect(lambda: self._open_url("https://unsplash.com/developers"))
+        link.clicked.connect(self._show_unsplash_guide)
         top.addWidget(link)
         layout.addLayout(top)
 
@@ -507,11 +534,6 @@ class MainWindow(QMainWindow):
         self._custom_resolution.hide()
         layout.addWidget(self._custom_resolution)
 
-        self._resolution_note = QLabel("")
-        self._resolution_note.setObjectName("Hint")
-        self._resolution_note.setWordWrap(True)
-        layout.addWidget(self._resolution_note)
-
         layout.addWidget(_divider())
 
         auto_row = QHBoxLayout()
@@ -590,14 +612,28 @@ class MainWindow(QMainWindow):
         self._settings_key_status.setObjectName("Hint")
         self._settings_key_status.setWordWrap(True)
         status_row.addWidget(self._settings_key_status, 1)
-        apply_link = QPushButton("申请 Access Key  ↗")
+        apply_link = QPushButton("注册 / 获取 Access Key  ↗")
         apply_link.setObjectName("LinkButton")
         apply_link.setCursor(Qt.CursorShape.PointingHandCursor)
-        apply_link.clicked.connect(
-            lambda: self._open_url("https://unsplash.com/developers")
-        )
+        apply_link.clicked.connect(self._show_unsplash_guide)
         status_row.addWidget(apply_link)
         card_layout.addLayout(status_row)
+        layout.addWidget(card)
+
+        # --- 外观
+        card, card_layout = self._new_card()
+        card_layout.addWidget(self._section_title("外观"))
+        card_layout.addWidget(_hint("选择深色或浅色，也可以跟随 Windows 系统自动切换。"))
+        self._theme_segment = SegmentedControl(
+            [("dark", "深色"), ("light", "浅色"), ("system", "跟随系统")]
+        )
+        self._theme_segment.set_value(self.settings.appearance_mode)
+        self._theme_segment.changed.connect(self._on_theme_mode_changed)
+        card_layout.addWidget(self._theme_segment)
+        self._theme_note = QLabel("")
+        self._theme_note.setObjectName("Hint")
+        self._theme_note.setWordWrap(True)
+        card_layout.addWidget(self._theme_note)
         layout.addWidget(card)
 
         # --- 自动更换
@@ -754,12 +790,13 @@ class MainWindow(QMainWindow):
         self._sync_key_ui()
         self._sync_auto_ui()
         self._build_resolution_combo()
-        self._update_resolution_note()
         self._update_style_summary()
         self._update_storage()
+        self._sync_theme_ui()
         self._sync_tray()
 
     def _sync_key_ui(self) -> None:
+        palette = theme.current()
         has_key = self.settings.has_key
         self._key_banner.setVisible(not has_key)
         if self._key_edit.text().strip() != self.settings.access_key:
@@ -770,42 +807,41 @@ class MainWindow(QMainWindow):
                 f"{state} · {self.settings.masked_key()}"
             )
             self._settings_key_status.setStyleSheet(
-                f"color: {GREEN if self._connection_ok is not False else RED}; font-size: 13px;"
+                f"color: {palette.green if self._connection_ok is not False else palette.red};"
+                " font-size: 13px;"
             )
         else:
             self._settings_key_status.setText("尚未配置 Access Key。")
-            self._settings_key_status.setStyleSheet(f"color: {MUTED}; font-size: 13px;")
+            self._settings_key_status.setStyleSheet(
+                f"color: {palette.muted}; font-size: 13px;"
+            )
         self._update_status_pill()
 
     def _update_status_pill(self) -> None:
+        palette = theme.current()
         if not self.settings.has_key:
-            text, color, border, bg = (
-                "●  未连接",
-                "#D9AE4D",
-                "rgba(242,193,78,0.25)",
-                "rgba(242,193,78,0.09)",
-            )
+            text = "●  未连接"
+            color = palette.accent_text
+            border = theme.rgba(palette.accent, 0.34)
+            bg = theme.rgba(palette.accent, 0.10)
         elif self._connection_ok is False:
-            text, color, border, bg = (
-                "●  连接失败",
-                "#F07178",
-                "rgba(240,113,120,0.30)",
-                "rgba(240,113,120,0.08)",
-            )
+            text = "●  连接失败"
+            color = palette.red
+            border = theme.rgba(palette.red, 0.30)
+            bg = theme.rgba(palette.red, 0.08)
         else:
-            text, color, border, bg = (
-                "●  已连接",
-                "#69D19B",
-                "rgba(105,209,155,0.28)",
-                "rgba(105,209,155,0.07)",
-            )
+            text = "●  已连接"
+            color = palette.green
+            border = theme.rgba(palette.green, 0.28)
+            bg = theme.rgba(palette.green, 0.07)
         self._status_pill.setText(text)
         self._status_pill.setStyleSheet(
             f"background: {bg}; border: 1px solid {border}; border-radius: 11px;"
-            f"color: {color}; padding: 5px 10px;"
+            f"color: {color}; font-size: 13px; padding: 5px 10px;"
         )
 
     def _sync_auto_ui(self) -> None:
+        palette = theme.current()
         for switch in (self._auto_switch_main, self._auto_switch_settings):
             switch.blockSignals(True)
             switch.setChecked(self.settings.auto_rotate)
@@ -814,15 +850,18 @@ class MainWindow(QMainWindow):
         self._interval_settings.set_value(self.settings.interval)
 
         self._sidebar_interval.setText(INTERVAL_LABELS[self.settings.interval])
+        self._sidebar_interval.setStyleSheet(
+            f"color: {palette.text_soft}; font-size: 13px; font-weight: 600;"
+        )
         if not self.settings.has_key:
             next_text = "连接 Unsplash 后开始"
-            dot_color = MUTED_DIM
+            dot_color = palette.muted_dim
         elif not self.settings.auto_rotate:
             next_text = "自动更换已暂停"
-            dot_color = MUTED
+            dot_color = palette.muted
         else:
             next_text = humanize_next(self.settings.next_change_at)
-            dot_color = GREEN
+            dot_color = palette.green
         self._sidebar_dot.setStyleSheet(f"color: {dot_color}; font-size: 13px;")
         self._sidebar_next.setText(f"下次 · {next_text}" if self.settings.has_key else next_text)
         self._next_label.setText(
@@ -845,6 +884,67 @@ class MainWindow(QMainWindow):
     def attach_tray(self, tray: Any) -> None:
         self.tray = tray
         self._sync_tray()
+
+    def _sync_theme_ui(self) -> None:
+        if not hasattr(self, "_theme_segment"):
+            return
+        self._theme_segment.set_value(self.settings.appearance_mode)
+        resolved = "深色" if self._resolved_appearance == "dark" else "浅色"
+        if self.settings.appearance_mode == "system":
+            self._theme_note.setText(f"当前跟随 Windows 系统设置：{resolved}。")
+        else:
+            self._theme_note.setText(f"当前使用{resolved}主题。")
+
+    def _on_theme_mode_changed(self, mode: str) -> None:
+        if mode not in APPEARANCE_MODES:
+            return
+        if mode == self.settings.appearance_mode:
+            self._sync_theme_ui()
+            return
+        self.settings.appearance_mode = mode
+        self._persist()
+        self._refresh_theme()
+        label = {"dark": "深色", "light": "浅色", "system": "跟随系统"}[mode]
+        self._toast.show_message(f"外观已切换为{label}。", "success")
+
+    def _on_system_color_scheme_changed(self, *_args: Any) -> None:
+        if self.settings.appearance_mode == "system":
+            self._refresh_theme()
+
+    def _poll_system_appearance(self) -> None:
+        if self.settings.appearance_mode != "system":
+            return
+        if theme.resolve_mode("system") != self._resolved_appearance:
+            self._refresh_theme()
+
+    def _refresh_theme(self) -> None:
+        """重新应用 QSS，并刷新那些无法由 QSS 自动更新的自绘/内联颜色。"""
+        self._resolved_appearance = theme.apply_theme(
+            QApplication.instance(), self.settings.appearance_mode
+        )
+        self._sync_theme_ui()
+        self._sync_key_ui()
+        self._sync_auto_ui()
+        self._refresh_credit()
+        if hasattr(self, "_history_page"):
+            self._history_page.refresh_theme()
+        if hasattr(self, "_toast"):
+            self._toast.apply_theme()
+        if hasattr(self, "_preview_card"):
+            self._preview_card.update()
+        for switch in self.findChildren(Switch):
+            switch.update()
+        for logo in self.findChildren(LogoMark):
+            logo.update()
+        self.update()
+        self._apply_dark_titlebar()
+
+    def _show_unsplash_guide(self) -> None:
+        UnsplashGuideDialog(self).exec()
+        if self._pages.currentIndex() == _SETTINGS_PAGE:
+            self._key_edit.setFocus()
+        else:
+            self._banner_input.setFocus()
 
     def _build_resolution_combo(self) -> None:
         combo = self._resolution_combo
@@ -922,10 +1022,6 @@ class MainWindow(QMainWindow):
                 self.settings.resolution_height or self._monitor.height
             )
             self._custom_width.setFocus()
-            self._resolution_note.setText(
-                "输入宽高后点击「应用」；只会使用不低于该尺寸的原图。"
-            )
-            self._resolution_note.setStyleSheet("")
             return
         self._custom_resolution.hide()
         if kind == "auto":
@@ -937,7 +1033,6 @@ class MainWindow(QMainWindow):
             self.settings.resolution_width = int(width)
             self.settings.resolution_height = int(height)
         self._persist()
-        self._update_resolution_note()
         self._resolution_changed_effects()
         self._toast.show_message(
             f"输出分辨率已设为 {self._target_resolution()[0]} × {self._target_resolution()[1]}"
@@ -950,7 +1045,6 @@ class MainWindow(QMainWindow):
         self.settings.resolution_width = width
         self.settings.resolution_height = height
         self._persist()
-        self._update_resolution_note()
         self._resolution_changed_effects()
         self._toast.show_message(f"输出分辨率已设为 {width} × {height}")
 
@@ -972,27 +1066,6 @@ class MainWindow(QMainWindow):
             else:
                 self._update_meta_badge(target_w, target_h)
         self._sync_auto_ui()
-
-    def _update_resolution_note(self) -> None:
-        width, height = self._target_resolution()
-        monitor = self._monitor
-        color = MUTED
-        if self.settings.resolution_mode == "auto":
-            text = (
-                f"跟随主屏 {monitor.width} × {monitor.height} 自动输出，不会放大低清图片。"
-            )
-        elif width < monitor.width or height < monitor.height:
-            color = "#D9AE4D"
-            text = (
-                f"输出 {width} × {height}，低于主屏 {monitor.width} × {monitor.height}；"
-                "文件不会被拉伸，但 Windows 会为铺满桌面而放大显示。"
-            )
-        elif width > monitor.width or height > monitor.height:
-            text = f"输出 {width} × {height}，高于主屏；仍只会使用不低于该尺寸的原图。"
-        else:
-            text = f"输出 {width} × {height}；只下载不低于该尺寸的原图，拒绝拉伸。"
-        self._resolution_note.setText(text)
-        self._resolution_note.setStyleSheet(f"color: {color};")
 
     def _start_keyword_timer(self) -> None:
         self._keyword_timer.start()
@@ -1056,6 +1129,7 @@ class MainWindow(QMainWindow):
         status: QLabel,
         banner: bool,
     ) -> None:
+        palette = theme.current()
         if self._busy:
             self._toast.show_message("正在处理另一项操作，请稍候。")
             return
@@ -1063,15 +1137,15 @@ class MainWindow(QMainWindow):
         if not key:
             self._mark_input_error(edit, True)
             status.setText("请先填写 Access Key。")
-            status.setStyleSheet(f"color: {RED}; font-size: 13px;")
+            status.setStyleSheet(f"color: {palette.red}; font-size: 13px;")
             return
         if not self._ensure_dirs():
             status.setText("无法写入应用数据目录，请从文件资源管理器正常启动。")
-            status.setStyleSheet(f"color: {RED}; font-size: 13px;")
+            status.setStyleSheet(f"color: {palette.red}; font-size: 13px;")
             return
         self._mark_input_error(edit, False)
         status.setText("正在连接 Unsplash…")
-        status.setStyleSheet(f"color: {MUTED}; font-size: 13px;")
+        status.setStyleSheet(f"color: {palette.muted}; font-size: 13px;")
         button.setText("验证中…")
 
         def task() -> bool:
@@ -1098,7 +1172,7 @@ class MainWindow(QMainWindow):
         def failure(kind: str, message: str) -> None:
             button.setText("保存并连接" if banner else "验证并保存")
             status.setText(message.split("\n")[0])
-            status.setStyleSheet(f"color: {RED}; font-size: 13px;")
+            status.setStyleSheet(f"color: {theme.current().red}; font-size: 13px;")
             self._mark_input_error(edit, True)
             if kind == "auth":
                 self._connection_ok = False
@@ -1138,6 +1212,17 @@ class MainWindow(QMainWindow):
             self._apply_candidate()
         else:
             self._full_change(source="manual")
+
+    def _apply_history_entry(self, entry: HistoryEntry) -> None:
+        if self._busy:
+            self._toast.show_message("正在处理另一项操作，请稍候。")
+            return
+        self._run_worker(
+            "apply",
+            lambda: apply_history_wallpaper(entry),
+            lambda meta: self._handle_applied(meta, source="history"),
+            lambda _kind, message: self._toast.show_message(message.split("\n")[0], "error", 5200),
+        )
 
     def _apply_candidate(self) -> None:
         if not self._candidate:
@@ -1294,6 +1379,8 @@ class MainWindow(QMainWindow):
         self._update_action_buttons()
         self._sync_auto_ui()
         self._update_storage()
+        if self._history_page.isVisible():
+            self._history_page.refresh()
         self._toast.show_message("桌面已焕新。", "success")
         if self.settings.notify_on_change and (
             source in {"auto", "tray"} or not self.isVisible()
@@ -1345,11 +1432,12 @@ class MainWindow(QMainWindow):
         target_h: int,
     ) -> None:
         title = photo_title(photo)
-        author = photographer_name(photo)
+        local_only = photo.get("local_only")
+        author = "" if local_only else photographer_name(photo)
         self._preview_card.set_photo(pixmap, title, author, tag=tag)
         self._photo_title.set_full_text(title)
-        self._photo_credit.setText(self._credit_html(photo))
-        self._photo_credit.setToolTip(photo_page_url(photo))
+        self._photo_credit.setText("来自本地缓存" if local_only else self._credit_html(photo))
+        self._photo_credit.setToolTip("" if local_only else photo_page_url(photo))
         self._update_meta_badge(target_w, target_h, photo)
 
     def _update_meta_badge(
@@ -1358,6 +1446,7 @@ class MainWindow(QMainWindow):
         photo = photo or (self._candidate or {}).get("photo") or self._current_photo or {}
         source_w = int(photo.get("width", 0) or 0)
         source_h = int(photo.get("height", 0) or 0)
+        self._meta_badge.setToolTip("")
         if target_w and target_h:
             self._meta_badge.setText(f"输出 {target_w} × {target_h}")
             if source_w and source_h:
@@ -1368,6 +1457,7 @@ class MainWindow(QMainWindow):
             self._meta_badge.setText("—")
 
     def _credit_html(self, photo: dict[str, Any]) -> str:
+        palette = theme.current()
         user = (photo.get("user") or {})
         name = html.escape(user.get("name") or "Unsplash 摄影师")
         photo_link = html.escape(photo_page_url(photo), quote=True)
@@ -1375,12 +1465,32 @@ class MainWindow(QMainWindow):
             with_attribution(user.get("link") or photo_link), quote=True
         )
         return (
-            f'<span style="color:{MUTED};">Photo by </span>'
-            f'<a href="{user_link}" style="color:{TEXT_SOFT}; text-decoration:none;">{name}</a>'
-            f'<span style="color:{MUTED};"> on </span>'
+            f'<span style="color:{palette.muted};">Photo by </span>'
+            f'<a href="{user_link}" style="color:{palette.text_soft}; text-decoration:none;">{name}</a>'
+            f'<span style="color:{palette.muted};"> on </span>'
             f'<a href="https://unsplash.com/?utm_source=lumina_wallpaper&utm_medium=referral" '
-            f'style="color:{TEXT_SOFT}; text-decoration:none;">Unsplash</a>'
+            f'style="color:{palette.text_soft}; text-decoration:none;">Unsplash</a>'
         )
+
+    def _refresh_credit(self) -> None:
+        palette = theme.current()
+        if self._candidate:
+            photo = self._candidate["photo"]
+        else:
+            photo = self._current_photo
+        if photo and photo.get("local_only"):
+            self._photo_credit.setText("来自本地缓存")
+            self._photo_credit.setToolTip("")
+        elif photo:
+            self._photo_credit.setText(self._credit_html(photo))
+            self._photo_credit.setToolTip(photo_page_url(photo))
+        else:
+            self._photo_credit.setText(
+                f'<span style="color:{palette.muted};">照片来自 </span>'
+                f'<a href="https://unsplash.com/?utm_source=lumina_wallpaper&utm_medium=referral" '
+                f'style="color:{palette.text_soft}; text-decoration:none;">Unsplash</a>'
+            )
+            self._photo_credit.setToolTip("")
 
     def _update_action_buttons(self) -> None:
         if self._busy:
@@ -1514,7 +1624,6 @@ class MainWindow(QMainWindow):
                 0, f"自动 · 主屏 {monitor.width} × {monitor.height}"
             )
         if self.settings.resolution_mode == "auto":
-            self._update_resolution_note()
             self._resolution_changed_effects()
 
     # ---------------------------------------------------------------- system
@@ -1553,6 +1662,9 @@ class MainWindow(QMainWindow):
         )
 
     def _clear_old_wallpapers(self) -> None:
+        if self._busy in {"apply", "change"}:
+            self._toast.show_message("正在更换壁纸，请稍后清理。")
+            return
         files = list(WALLPAPER_DIR.glob("lumina-*.jpg"))
         current = Path(self.settings.last_wallpaper_path) if self.settings.last_wallpaper_path else None
         removable = [f for f in files if not current or f.resolve() != current.resolve()]
@@ -1562,7 +1674,7 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(
             self,
             "清理旧壁纸",
-            f"将删除 {len(removable)} 张旧壁纸，当前壁纸会保留。继续吗？",
+            f"将清理 {len(removable)} 张旧壁纸的缓存，当前壁纸和收藏会保留。继续吗？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -1571,7 +1683,7 @@ class MainWindow(QMainWindow):
         removed = 0
         for path in removable:
             try:
-                path.unlink()
+                remove_cached_wallpaper(path)
                 removed += 1
             except OSError:
                 pass
@@ -1591,18 +1703,18 @@ class MainWindow(QMainWindow):
             pixmap = QPixmap(str(path))
             if not pixmap.isNull():
                 photo = self.settings.last_photo or {}
-                target_w, target_h = self._target_resolution()
                 self._display_photo(
-                    photo, pixmap, tag="当前桌面", target_w=target_w, target_h=target_h
+                    photo, pixmap, tag="当前桌面", target_w=pixmap.width(), target_h=pixmap.height()
                 )
                 self._update_action_buttons()
                 return
         self._preview_card.clear_photo()
         self._photo_title.set_full_text("等待第一张壁纸")
+        palette = theme.current()
         self._photo_credit.setText(
-            f'<span style="color:{MUTED};">照片来自 </span>'
+            f'<span style="color:{palette.muted};">照片来自 </span>'
             f'<a href="https://unsplash.com/?utm_source=lumina_wallpaper&utm_medium=referral" '
-            f'style="color:{TEXT_SOFT}; text-decoration:none;">Unsplash</a>'
+            f'style="color:{palette.text_soft}; text-decoration:none;">Unsplash</a>'
         )
         self._meta_badge.setText("—")
         if self.settings.has_key:
@@ -1617,7 +1729,7 @@ class MainWindow(QMainWindow):
 
     def open_settings(self) -> None:
         self.show_window()
-        self._switch_page(1)
+        self._switch_page(_SETTINGS_PAGE)
 
     def quit_app(self) -> None:
         self._really_quit = True
@@ -1657,10 +1769,11 @@ class MainWindow(QMainWindow):
     def _apply_dark_titlebar(self) -> None:
         if not self.isVisible():
             return
+        palette = theme.current()
         try:
             hwnd = int(self.winId())
             dwm = ctypes.windll.dwmapi
-            enabled = ctypes.c_int(1)
+            enabled = ctypes.c_int(1 if palette.dark else 0)
             for attribute in (20, 19):
                 result = dwm.DwmSetWindowAttribute(
                     hwnd, attribute, ctypes.byref(enabled), ctypes.sizeof(enabled)
@@ -1668,13 +1781,18 @@ class MainWindow(QMainWindow):
                 if result == 0:
                     break
             # Windows 11：标题栏 / 边框 / 文字颜色
-            for attribute, color in ((35, 0x00120E0B), (34, 0x00362B23), (36, 0x00FAF7F4)):
+            colors = (
+                (35, _colorref(palette.bg)),
+                (34, _colorref(palette.border)),
+                (36, _colorref(palette.text)),
+            )
+            for attribute, color in colors:
                 value = ctypes.c_int(color)
                 dwm.DwmSetWindowAttribute(
                     hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value)
                 )
         except Exception:
-            LOGGER.debug("设置深色标题栏失败", exc_info=True)
+            LOGGER.debug("设置标题栏颜色失败", exc_info=True)
 
     def _persist(self) -> None:
         try:

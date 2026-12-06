@@ -25,7 +25,8 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 import app.wallpaper as wallpaper_module  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.main_window import MainWindow  # noqa: E402
-from app.theme import apply_theme  # noqa: E402
+from app import theme  # noqa: E402
+from app.unsplash_guide import UnsplashGuideDialog  # noqa: E402
 from app.tray import TrayController  # noqa: E402
 from app.unsplash import AuthError, PhotoCandidate  # noqa: E402
 
@@ -148,13 +149,12 @@ def main() -> int:
 
     app = QApplication(sys.argv)
     app.setApplicationName("LuminaWallpaperTest")
-    apply_theme(app)
-
     settings = Settings(
         auto_rotate=True,
         interval="daily",
         resolution_mode="auto",
         close_to_tray=False,
+        appearance_mode="dark",
     )
     window = MainWindow(settings, client_factory=FakeClient)
     window.show()
@@ -197,21 +197,45 @@ def main() -> int:
     assert (settings.resolution_width, settings.resolution_height) == (2560, 1440)
 
     # 设置页与托盘
-    window._switch_page(1)
+    window.open_settings()
     window._toast.hide()
     app.processEvents()
     window.grab().save(str(DOCS / "ui-settings.png"))
     print("captured ui-settings.png")
 
+    # 浅色主题
+    window._on_theme_mode_changed("light")
+    window._toast.hide()
+    app.processEvents()
+    assert theme.current().mode == "light"
+    window.grab().save(str(DOCS / "ui-settings-light.png"))
+    print("captured ui-settings-light.png")
+
+    window._switch_page(0)
+    app.processEvents()
+    window.grab().save(str(DOCS / "ui-discover-light.png"))
+    print("captured ui-discover-light.png")
+    window.open_settings()
+    app.processEvents()
+
+    # Unsplash 注册引导
+    guide = UnsplashGuideDialog(window)
+    guide.show()
+    app.processEvents()
+    guide.grab().save(str(DOCS / "ui-unsplash-guide.png"))
+    guide.close()
+    print("captured ui-unsplash-guide.png")
+
     # 自动更换：把下次时间设为已到期，调度器应下载并应用
-    before = settings.last_change_at
+    sentinel = "2000-01-01T00:00:00+08:00"
+    settings.last_change_at = sentinel
     settings.auto_rotate = True
     settings.next_change_at = (
         datetime.now().astimezone() - timedelta(minutes=1)
     ).isoformat(timespec="seconds")
     window._sync_auto_ui()
     window._check_schedule()
-    wait_until(app, lambda: settings.last_change_at != before)
+    wait_until(app, lambda: settings.last_change_at != sentinel)
     assert settings.auto_rotate is True
     assert window._busy is None
     print("auto rotation tick applied")

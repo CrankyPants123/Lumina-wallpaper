@@ -8,10 +8,10 @@ from PySide6.QtCore import QObject, Qt
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon, QWidget
 
-from .paths import resource_path
+from . import theme
+from .icons import app_icon
 from .scheduler import humanize_next
 from .styles import INTERVAL_LABELS
-from .theme import ACCENT
 
 LOGGER = logging.getLogger(__name__)
 
@@ -25,7 +25,7 @@ def _fallback_icon() -> QIcon:
     path.addRoundedRect(2, 2, 60, 60, 18, 18)
     painter.fillPath(path, QColor("#11161D"))
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(ACCENT))
+    painter.setBrush(QColor(theme.current().accent))
     painter.drawEllipse(36, 12, 16, 16)
     mountain = QPainterPath()
     mountain.moveTo(9, 48)
@@ -45,8 +45,7 @@ class TrayController(QObject):
         super().__init__(window)
         self.window = window
         self.available = QSystemTrayIcon.isSystemTrayAvailable()
-        icon_path = resource_path("icon.png")
-        icon = QIcon(str(icon_path)) if icon_path.exists() else QIcon()
+        icon = app_icon()
         if icon.isNull():
             icon = _fallback_icon()
         self.tray = QSystemTrayIcon(icon, self)

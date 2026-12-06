@@ -15,6 +15,7 @@ from .paths import CONFIG_FILE, DATA_DIR
 from .styles import DEFAULT_STYLES, INTERVAL_LABELS, STYLE_BY_ID
 
 RESOLUTION_MODES = {"auto", "preset", "custom"}
+APPEARANCE_MODES = {"system", "dark", "light"}
 MAX_DIMENSION = 15360
 MIN_DIMENSION = 640
 
@@ -33,6 +34,7 @@ class Settings:
     resolution_width: int = 0
     resolution_height: int = 0
 
+    appearance_mode: str = "system"
     interval: str = "daily"
     auto_rotate: bool = True
     close_to_tray: bool = True
@@ -67,6 +69,9 @@ class Settings:
             self.resolution_width and self.resolution_height
         ):
             self.resolution_mode = "auto"
+
+        if self.appearance_mode not in APPEARANCE_MODES:
+            self.appearance_mode = "system"
 
         if self.interval not in INTERVAL_LABELS:
             self.interval = "daily"

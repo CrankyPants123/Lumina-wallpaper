@@ -1,79 +1,75 @@
-"""生成应用图标（运行一次即可）。"""
+"""从 SVG 母版生成应用所需的全套图标。
+
+用法：
+    python tools/make_icon.py
+
+需要项目虚拟环境中的 PySide6 和 Pillow。生成：
+    assets/icons/icon-{size}.png
+    assets/icon.png / assets/icon.ico / assets/tray.png
+"""
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
-
-from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
-SIZE = 1024
+ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 96, 128, 256, 512, 1024)
+ICO_SIZES = ((16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64), (128, 128), (256, 256))
 
 
-def _lerp(a: int, b: int, t: float) -> int:
-    return int(a + (b - a) * t)
+def render_svg(svg_path: Path, size: int, target: Path) -> None:
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtSvg import QSvgRenderer
 
-
-def build_icon() -> Image.Image:
-    image = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-
-    mask = Image.new("L", (SIZE, SIZE), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((20, 20, SIZE - 20, SIZE - 20), 280, fill=255)
-
-    background = Image.new("RGBA", (SIZE, SIZE))
-    for y in range(SIZE):
-        t = y / SIZE
-        color = (
-            _lerp(28, 10, t),
-            _lerp(38, 15, t),
-            _lerp(54, 22, t),
-            255,
-        )
-        ImageDraw.Draw(background).line((0, y, SIZE, y), fill=color)
-    image.alpha_composite(Image.composite(background, Image.new("RGBA", (SIZE, SIZE)), mask))
-
-    glow = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
-    gd.ellipse((470, 60, 1050, 640), fill=(242, 193, 78, 70))
-    glow = glow.filter(ImageFilter.GaussianBlur(120))
-    image.alpha_composite(Image.composite(glow, Image.new("RGBA", (SIZE, SIZE)), mask))
-
-    draw = ImageDraw.Draw(image)
-    draw.ellipse((660, 205, 838, 383), fill=(242, 193, 78, 255))
-
-    back = [(60, 760), (350, 390), (540, 600), (660, 470), (950, 760)]
-    draw.polygon(back, fill=(31, 44, 59, 255))
-
-    front = [(20, 900), (220, 610), (390, 745), (580, 540), (780, 760), (930, 680), (1010, 900)]
-    draw.polygon(front, fill=(226, 234, 243, 255))
-
-    front_shadow = [(20, 900), (220, 610), (390, 745), (470, 680), (470, 940), (20, 940)]
-    draw.polygon(front_shadow, fill=(191, 205, 220, 255))
-
-    draw.rounded_rectangle((130, 870, 894, 910), 20, fill=(255, 255, 255, 70))
-
-    border = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
-    ImageDraw.Draw(border).rounded_rectangle(
-        (20, 20, SIZE - 20, SIZE - 20), 280, outline=(255, 255, 255, 40), width=5
-    )
-    image.alpha_composite(border)
-
-    image.putalpha(Image.composite(image.getchannel("A"), Image.new("L", (SIZE, SIZE), 0), mask))
-    return image.resize((512, 512), Image.Resampling.LANCZOS)
+    renderer = QSvgRenderer(str(svg_path))
+    if not renderer.isValid():
+        raise RuntimeError(f"无效的 SVG：{svg_path}")
+    image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    renderer.render(painter, QRectF(0, 0, size, size))
+    painter.end()
+    if not image.save(str(target), "PNG"):
+        raise RuntimeError(f"无法写入：{target}")
 
 
 def main() -> None:
-    ASSETS.mkdir(parents=True, exist_ok=True)
-    icon = build_icon()
-    icon.save(ASSETS / "icon.png")
-    icon.save(
-        ASSETS / "icon.ico",
-        sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
-    )
-    icon.resize((64, 64), Image.Resampling.LANCZOS).save(ASSETS / "tray.png")
-    print("图标已生成：", ASSETS / "icon.png")
+    if sys.platform == "win32":
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtGui import QGuiApplication
+
+    app = QGuiApplication([])
+    app.processEvents()
+
+    svg_path = ASSETS / "icon.svg"
+    if not svg_path.is_file():
+        raise SystemExit(f"找不到 SVG 母版：{svg_path}")
+
+    icons_dir = ASSETS / "icons"
+    icons_dir.mkdir(parents=True, exist_ok=True)
+    for size in ICON_SIZES:
+        render_svg(svg_path, size, icons_dir / f"icon-{size}.png")
+        print(f"生成 icons/icon-{size}.png")
+
+    # 应用窗口和托盘使用 512px 的通用 PNG。
+    render_svg(svg_path, 512, ASSETS / "icon.png")
+    render_svg(svg_path, 64, ASSETS / "tray.png")
+
+    # EXE / Inno Setup 使用多尺寸 ICO。
+    from PIL import Image
+
+    base = Image.open(icons_dir / "icon-1024.png").convert("RGBA")
+    ico_path = ASSETS / "icon.ico"
+    base.save(ico_path, format="ICO", sizes=list(ICO_SIZES))
+    # 供桌面快捷方式使用一个独立路径，避免 Explorer 继续命中旧图标缓存。
+    (icons_dir / "icon.ico").write_bytes(ico_path.read_bytes())
+    print("生成 icon.png、tray.png、icon.ico、icons/icon.ico")
 
 
 if __name__ == "__main__":

@@ -13,6 +13,8 @@ The screenshot shows the Chinese interface before an Unsplash Access Key has bee
 - **Display-aware sizing.** Automatically use the primary display's physical resolution, including on high-DPI displays. Presets and custom dimensions are also available.
 - **Image size checks.** Lumina checks both the source dimensions reported by Unsplash and the downloaded image's actual dimensions. It skips images that are too small and crops suitable images to the target size.
 - **Wallpaper preferences.** Choose from 16 styles, combine them with custom search terms, and preview a photo before applying it.
+- **History and favorites.** Open **历史** (History) in the left sidebar to browse cached wallpapers. Hover over a thumbnail for photo details, or right-click to set it as your wallpaper or add it to favorites. Select **已收藏** to view favorites.
+- **Appearance.** Choose dark, light, or follow the Windows system theme. Changes apply immediately and the system option updates when the desktop theme changes.
 - **Scheduled rotation.** Change wallpapers hourly, daily, weekly, or monthly. Lumina remembers the next scheduled change, catches up after a restart or wake, and retries failed changes.
 - **System tray.** Change the wallpaper, pause rotation, adjust the schedule, open settings, or quit from the tray. You can also start the app when you sign in to Windows.
 - **Photo credits.** The app links to the photographer and Unsplash and calls the photo's download-tracking endpoint when downloading a wallpaper.
@@ -43,6 +45,8 @@ Follow the [build instructions](#development-and-packaging), then open `dist\Lum
 
 Once the key is verified, the app shows **已连接** (Connected) and fetches a preview. You can update the key under **设置 → Unsplash 账户** (Settings → Unsplash Account).
 
+The app also includes a four-step registration guide. Select **如何获取 Access Key？** on the main screen or **注册 / 获取 Access Key** in Settings to open it; both the signup and developer pages are linked there.
+
 Unsplash demo apps start with a limit of 50 API requests per hour. If you reach the limit, wait for it to reset before trying again. [Unsplash API rate limits](https://unsplash.com/documentation#rate-limiting)
 
 ## Using Lumina
@@ -57,10 +61,13 @@ Unsplash demo apps start with a limit of 50 API requests per hour. If you reach 
 %LOCALAPPDATA%\LuminaWallpaper\
 ├─ config.json             # Settings, Access Key, and last photo
 ├─ lumina.log              # Rotating application log
-└─ cache\wallpapers\*.jpg  # Recent wallpapers, up to 24
+├─ cache\wallpapers\       # Recent wallpapers and their photo details
+└─ favorites\              # Saved originals and their photo details
 ```
 
 `config.json` stores the Access Key in plain text. Keep that file on your device when sharing logs or project files. Lumina uses `api.unsplash.com` for API requests and `images.unsplash.com` for photo downloads.
+
+Favorites are stored separately from the cache and survive cache cleanup.
 
 ## Development and packaging
 
