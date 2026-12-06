@@ -87,9 +87,7 @@ def main() -> int:
 
     # 关键：必须在创建 QApplication 之前声明 DPI 感知，否则 4K 屏会被报告为逻辑分辨率。
     enable_dpi_awareness()
-    setup_logging(debug="--debug" in sys.argv)
     logger = logging.getLogger("lumina")
-    logger.info("流光壁纸 v%s 启动", __version__)
 
     from PySide6.QtCore import Qt, QTimer
     from PySide6.QtGui import QIcon
@@ -110,12 +108,24 @@ def main() -> int:
     app.setQuitOnLastWindowClosed(False)
     _set_app_user_model_id()
 
+    from app.single_instance import SingleInstance
+
+    guard = SingleInstance("LuminaWallpaper-SingleInstance")
+    try:
+        if not guard.acquire():
+            return 0
+    except OSError as exc:
+        QMessageBox.critical(None, "流光壁纸", f"无法启动单实例服务。\n\n{exc}")
+        return 1
+
+    setup_logging(debug="--debug" in sys.argv)
+    logger.info("流光壁纸 v%s 启动", __version__)
+
     from app.paths import resource_path
     from app.theme import apply_theme
     from app.tray import TrayController
     from app.config import load_settings
     from app.main_window import MainWindow
-    from app.single_instance import SingleInstance
 
     icon = QIcon(str(resource_path("icon.png")))
     if not icon.isNull():
@@ -123,11 +133,6 @@ def main() -> int:
 
     apply_theme(app)
     _install_exception_hook()
-
-    guard = SingleInstance("LuminaWallpaper-SingleInstance")
-    if not guard.acquire():
-        logger.info("已有实例在运行，唤起主窗口后退出。")
-        return 0
 
     settings = load_settings()
     window = MainWindow(settings)
@@ -166,7 +171,10 @@ def main() -> int:
     if low_integrity and os.environ.get("LUMINA_SKIP_INTEGRITY_WARNING") != "1":
         QTimer.singleShot(300, lambda: _show_integrity_warning(window, QMessageBox))
 
-    exit_code = app.exec()
+    try:
+        exit_code = app.exec()
+    finally:
+        guard.close()
     logger.info("流光壁纸退出，代码 %s", exit_code)
     return int(exit_code)
 

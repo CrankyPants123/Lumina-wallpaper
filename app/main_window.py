@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, QThreadPool, QTimer, QUrl
+from PySide6.QtCore import QLocale, Qt, QThreadPool, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -65,6 +65,34 @@ from .widgets import (
 from .workers import Worker
 
 LOGGER = logging.getLogger(__name__)
+
+_KEYWORD_FIELD_TEXT = {
+    QLocale.Language.English: ("Custom keywords", "e.g. misty forest, long exposure"),
+    QLocale.Language.Japanese: ("カスタムキーワード", "例：霧の森、長時間露光"),
+    QLocale.Language.Korean: ("사용자 정의 키워드", "예: 안개 낀 숲, 장노출"),
+    QLocale.Language.French: ("Mots-clés personnalisés", "Ex. forêt brumeuse, pose longue"),
+    QLocale.Language.German: ("Eigene Suchbegriffe", "Z. B. Nebelwald, Langzeitbelichtung"),
+    QLocale.Language.Spanish: (
+        "Palabras clave personalizadas", "Ej. bosque con niebla, larga exposición"
+    ),
+    QLocale.Language.Portuguese: (
+        "Palavras-chave personalizadas", "Ex. floresta enevoada, longa exposição"
+    ),
+    QLocale.Language.Italian: ("Parole chiave personalizzate", "Es. bosco nebbioso, lunga esposizione"),
+    QLocale.Language.Russian: ("Свои ключевые слова", "Например, туманный лес, длинная выдержка"),
+}
+
+
+def _keyword_field_text(locale: QLocale) -> tuple[str, str]:
+    languages = locale.uiLanguages()
+    preferred = QLocale(languages[0]) if languages else locale
+    if preferred.language() == QLocale.Language.Chinese:
+        if preferred.script() == QLocale.Script.TraditionalHanScript:
+            return "自訂關鍵字", "例如：霧中森林、長時間曝光"
+        return "自定义关键词", "例如：雾中森林、长曝光"
+    return _KEYWORD_FIELD_TEXT.get(
+        preferred.language(), _KEYWORD_FIELD_TEXT[QLocale.Language.English]
+    )
 
 
 def _divider() -> QFrame:
@@ -203,10 +231,10 @@ class MainWindow(QMainWindow):
         top = QHBoxLayout()
         top.setSpacing(6)
         self._sidebar_dot = QLabel("●")
-        self._sidebar_dot.setStyleSheet(f"color: {MUTED_DIM}; font-size: 9px;")
+        self._sidebar_dot.setStyleSheet(f"color: {MUTED_DIM}; font-size: 13px;")
         self._sidebar_interval = QLabel("每天")
         self._sidebar_interval.setStyleSheet(
-            f"color: {TEXT_SOFT}; font-size: 9px; font-weight: 600;"
+            f"color: {TEXT_SOFT}; font-size: 13px; font-weight: 600;"
         )
         top.addWidget(self._sidebar_dot)
         top.addWidget(self._sidebar_interval)
@@ -390,7 +418,7 @@ class MainWindow(QMainWindow):
     def _build_control_panel(self) -> QWidget:
         panel = QFrame()
         panel.setObjectName("Panel")
-        panel.setFixedWidth(348)
+        panel.setFixedWidth(368)
         outer = QVBoxLayout(panel)
         outer.setContentsMargins(0, 0, 0, 0)
 
@@ -427,8 +455,9 @@ class MainWindow(QMainWindow):
             grid.setColumnStretch(column, 1)
         layout.addWidget(grid_widget)
 
+        keyword_label, keyword_example = _keyword_field_text(QLocale.system())
         custom_label_row = QHBoxLayout()
-        custom_label = QLabel("自定义关键词")
+        custom_label = QLabel(keyword_label)
         custom_label.setObjectName("Soft")
         custom_label_row.addWidget(custom_label)
         custom_label_row.addStretch(1)
@@ -438,7 +467,8 @@ class MainWindow(QMainWindow):
         layout.addLayout(custom_label_row)
 
         self._custom_edit = QLineEdit()
-        self._custom_edit.setPlaceholderText("例如：misty forest, long exposure")
+        custom_label.setBuddy(self._custom_edit)
+        self._custom_edit.setPlaceholderText(keyword_example)
         self._custom_edit.setText(self.settings.custom_keywords)
         self._custom_edit.setClearButtonEnabled(True)
         self._custom_edit.textChanged.connect(self._start_keyword_timer)
@@ -469,7 +499,6 @@ class MainWindow(QMainWindow):
         times.setObjectName("Hint")
         apply_custom = QPushButton("应用")
         apply_custom.setProperty("variant", "outline")
-        apply_custom.setFixedWidth(56)
         apply_custom.clicked.connect(self._apply_custom_resolution)
         custom_res.addWidget(self._custom_width, 1)
         custom_res.addWidget(times)
@@ -545,7 +574,6 @@ class MainWindow(QMainWindow):
         self._key_edit.returnPressed.connect(self._save_key_from_settings)
         self._key_reveal = QPushButton("显示")
         self._key_reveal.setProperty("variant", "outline")
-        self._key_reveal.setFixedWidth(60)
         self._key_reveal.setCheckable(True)
         self._key_reveal.toggled.connect(self._toggle_key_echo)
         self._settings_key_button = QPushButton("验证并保存")
@@ -610,21 +638,18 @@ class MainWindow(QMainWindow):
         self._startup_switch = self._toggle_row(
             card_layout,
             "开机自动启动",
-            "登录 Windows 后在托盘静默运行，不弹出主窗口。",
             self.settings.start_at_login,
         )
         self._startup_switch.toggled.connect(self._on_startup_toggled)
         self._close_tray_switch = self._toggle_row(
             card_layout,
             "关闭窗口时最小化到托盘",
-            "关闭主窗口后继续在后台按时更换壁纸。",
             self.settings.close_to_tray,
         )
         self._close_tray_switch.toggled.connect(self._on_close_to_tray_toggled)
         self._notify_switch = self._toggle_row(
             card_layout,
             "更换后发送系统通知",
-            "在后台更换壁纸时，通过 Windows 通知告诉你。",
             self.settings.notify_on_change,
         )
         self._notify_switch.toggled.connect(self._on_notify_toggled)
@@ -708,24 +733,17 @@ class MainWindow(QMainWindow):
         self,
         parent_layout: QVBoxLayout,
         title: str,
-        description: str,
         checked: bool,
     ) -> Switch:
         row = QWidget()
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 2, 0, 2)
         layout.setSpacing(12)
-        texts = QVBoxLayout()
-        texts.setSpacing(2)
         label = QLabel(title)
-        label.setStyleSheet(f"color: {TEXT_SOFT}; font-size: 10px; font-weight: 500;")
-        desc = QLabel(description)
-        desc.setObjectName("Hint")
-        desc.setWordWrap(True)
-        texts.addWidget(label)
-        texts.addWidget(desc)
-        layout.addLayout(texts, 1)
+        label.setObjectName("Soft")
+        layout.addWidget(label, 1)
         switch = Switch()
+        switch.setAccessibleName(title)
         switch.setChecked(checked)
         layout.addWidget(switch, 0, Qt.AlignmentFlag.AlignVCenter)
         parent_layout.addWidget(row)
@@ -752,11 +770,11 @@ class MainWindow(QMainWindow):
                 f"{state} · {self.settings.masked_key()}"
             )
             self._settings_key_status.setStyleSheet(
-                f"color: {GREEN if self._connection_ok is not False else RED}; font-size: 9px;"
+                f"color: {GREEN if self._connection_ok is not False else RED}; font-size: 13px;"
             )
         else:
             self._settings_key_status.setText("尚未配置 Access Key。")
-            self._settings_key_status.setStyleSheet(f"color: {MUTED}; font-size: 9px;")
+            self._settings_key_status.setStyleSheet(f"color: {MUTED}; font-size: 13px;")
         self._update_status_pill()
 
     def _update_status_pill(self) -> None:
@@ -805,7 +823,7 @@ class MainWindow(QMainWindow):
         else:
             next_text = humanize_next(self.settings.next_change_at)
             dot_color = GREEN
-        self._sidebar_dot.setStyleSheet(f"color: {dot_color}; font-size: 9px;")
+        self._sidebar_dot.setStyleSheet(f"color: {dot_color}; font-size: 13px;")
         self._sidebar_next.setText(f"下次 · {next_text}" if self.settings.has_key else next_text)
         self._next_label.setText(
             f"{INTERVAL_HINTS[self.settings.interval]}\n下次更换：{next_text}"
@@ -1045,15 +1063,15 @@ class MainWindow(QMainWindow):
         if not key:
             self._mark_input_error(edit, True)
             status.setText("请先填写 Access Key。")
-            status.setStyleSheet(f"color: {RED}; font-size: 9px;")
+            status.setStyleSheet(f"color: {RED}; font-size: 13px;")
             return
         if not self._ensure_dirs():
             status.setText("无法写入应用数据目录，请从文件资源管理器正常启动。")
-            status.setStyleSheet(f"color: {RED}; font-size: 9px;")
+            status.setStyleSheet(f"color: {RED}; font-size: 13px;")
             return
         self._mark_input_error(edit, False)
         status.setText("正在连接 Unsplash…")
-        status.setStyleSheet(f"color: {MUTED}; font-size: 9px;")
+        status.setStyleSheet(f"color: {MUTED}; font-size: 13px;")
         button.setText("验证中…")
 
         def task() -> bool:
@@ -1080,7 +1098,7 @@ class MainWindow(QMainWindow):
         def failure(kind: str, message: str) -> None:
             button.setText("保存并连接" if banner else "验证并保存")
             status.setText(message.split("\n")[0])
-            status.setStyleSheet(f"color: {RED}; font-size: 9px;")
+            status.setStyleSheet(f"color: {RED}; font-size: 13px;")
             self._mark_input_error(edit, True)
             if kind == "auth":
                 self._connection_ok = False

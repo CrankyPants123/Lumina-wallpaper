@@ -37,7 +37,7 @@ def _font_family() -> str:
 
 
 def apply_theme(app: QApplication) -> None:
-    font = QFont(_font_family(), 10)
+    font = QFont(_font_family(), 12)
     # 保留平滑字形，避免 Windows 子像素抗锯齿在深色界面产生彩边。
     font.setStyleStrategy(
         QFont.StyleStrategy.PreferAntialias | QFont.StyleStrategy.NoSubpixelAntialias
@@ -74,52 +74,52 @@ def stylesheet() -> str:
     }}
     QLabel#Brand {{
         color: {TEXT};
-        font-size: 16px;
+        font-size: 20px;
         font-weight: 700;
     }}
     QLabel#BrandEn {{
         color: {MUTED_DIM};
-        font-size: 9px;
+        font-size: 12px;
         font-weight: 600;
         letter-spacing: 2px;
     }}
     QLabel#H1 {{
         color: {TEXT};
-        font-size: 27px;
+        font-size: 33px;
         font-weight: 700;
     }}
     QLabel#H2 {{
         color: {TEXT};
-        font-size: 15px;
+        font-size: 19px;
         font-weight: 700;
     }}
     QLabel#Muted {{
         color: {MUTED};
-        font-size: 10px;
+        font-size: 13px;
     }}
     QLabel#Hint {{
         color: {MUTED};
-        font-size: 11px;
+        font-size: 14px;
     }}
     QLabel#Soft {{
         color: {TEXT_SOFT};
-        font-size: 11px;
+        font-size: 14px;
     }}
     QLabel#Error {{
         color: {RED};
-        font-size: 10px;
+        font-size: 13px;
     }}
     QLabel#Success {{
         color: {GREEN};
-        font-size: 10px;
+        font-size: 13px;
     }}
     QLabel#Caption {{
         color: {MUTED};
-        font-size: 10px;
+        font-size: 13px;
     }}
     QLabel#PhotoTitle {{
         color: {TEXT};
-        font-size: 15px;
+        font-size: 19px;
         font-weight: 700;
     }}
     QLabel a {{
@@ -131,7 +131,7 @@ def stylesheet() -> str:
         border: 1px solid {BORDER};
         border-radius: 9px;
         color: {MUTED};
-        font-size: 11px;
+        font-size: 14px;
         padding: 3px 8px;
     }}
     QLabel#BadgeStrong {{
@@ -139,7 +139,7 @@ def stylesheet() -> str:
         border: 1px solid rgba(242, 193, 78, 0.28);
         border-radius: 9px;
         color: {ACCENT};
-        font-size: 9px;
+        font-size: 12px;
         padding: 3px 8px;
     }}
     QFrame#Panel {{
@@ -168,7 +168,7 @@ def stylesheet() -> str:
         border: 1px solid {BORDER};
         border-radius: 9px;
         color: {TEXT};
-        font-size: 10px;
+        font-size: 14px;
         font-weight: 500;
         padding: 9px 14px;
     }}
@@ -226,7 +226,7 @@ def stylesheet() -> str:
         border: 1px solid {BORDER};
         border-radius: 14px;
         color: {TEXT_SOFT};
-        font-size: 11px;
+        font-size: 14px;
         font-weight: 500;
         padding: 6px 7px;
     }}
@@ -245,7 +245,7 @@ def stylesheet() -> str:
         border: none;
         border-radius: 9px;
         color: {MUTED};
-        font-size: 11px;
+        font-size: 14px;
         font-weight: 500;
         padding: 10px 12px;
         text-align: left;
@@ -265,7 +265,7 @@ def stylesheet() -> str:
         border: 1px solid transparent;
         border-radius: 7px;
         color: {MUTED};
-        font-size: 11px;
+        font-size: 14px;
         font-weight: 500;
         padding: 6px 6px;
     }}
@@ -288,7 +288,7 @@ def stylesheet() -> str:
         background: transparent;
         border: none;
         color: {ACCENT};
-        font-size: 9px;
+        font-size: 12px;
         font-weight: 500;
         padding: 2px;
         text-align: left;
@@ -302,7 +302,7 @@ def stylesheet() -> str:
         border: 1px solid {BORDER};
         border-radius: 8px;
         color: {TEXT};
-        font-size: 11px;
+        font-size: 14px;
         padding: 8px 10px;
         selection-background-color: #3C341C;
         selection-color: {TEXT};
@@ -385,12 +385,12 @@ def stylesheet() -> str:
         border: 1px solid {BORDER_LIGHT};
         border-radius: 9px;
         color: {TEXT};
+        font-size: 14px;
         padding: 6px;
     }}
     QMenu::item {{
         padding: 7px 26px 7px 12px;
         border-radius: 6px;
-        font-size: 10px;
     }}
     QMenu::item:selected {{
         background: #262E38;

@@ -7,6 +7,9 @@ build/
 dist/
 wheels/
 *.log
+/config.json
+.env
+.env.*
 
 # 编辑器和系统生成的文件
 .idea/

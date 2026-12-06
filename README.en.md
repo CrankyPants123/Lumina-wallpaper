@@ -47,7 +47,7 @@ Unsplash demo apps start with a limit of 50 API requests per hour. If you reach 
 
 ## Using Lumina
 
-- **Styles and preview.** Select one or more styles and optionally add English search terms such as `misty forest, long exposure`. With no selections or keywords, Lumina requests a random photo. Select **仅预览** (Preview Only) to preview a photo, then **应用这张壁纸** (Apply This Wallpaper) to download and apply it. **立即更换壁纸** in the tray changes the wallpaper directly.
+- **Styles and preview.** Select one or more styles and optionally add search terms such as `misty forest, long exposure`. The keyword label and example follow the system display language. With no selections or keywords, Lumina requests a random photo. Select **仅预览** (Preview Only) to preview a photo, then **应用这张壁纸** (Apply This Wallpaper) to download and apply it. **立即更换壁纸** in the tray changes the wallpaper directly.
 - **Resolution.** Choose **自动** (Auto) to use the primary display's physical pixel dimensions. On a 4K display scaled to 125%, Lumina still targets 3840 × 2160. You can also pick a preset or enter a custom size. Lumina downloads a suitable image, checks it with Pillow, and crops it to the target dimensions. Windows may enlarge a wallpaper when the target is smaller than the display.
 - **Rotation and tray.** The next change time is displayed in the main window and settings. Closing the window hides it in the tray by default. To stop the app, right-click the tray icon and choose **退出** (Quit). If Windows has hidden the icon, open the taskbar's hidden-icons menu. With startup enabled and a key saved, Lumina starts minimized when you sign in.
 

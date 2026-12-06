@@ -445,29 +445,29 @@ class PreviewCard(QWidget):
         p.drawPath(front)
 
         p.setPen(QColor(255, 255, 255, 26))
-        p.drawLine(36, int(self.height() * 0.80), self.width() - 36, int(self.height() * 0.80))
+        p.drawLine(36, int(self.height() * 0.86), self.width() - 36, int(self.height() * 0.86))
 
         p.setPen(QColor(TEXT))
         title_font = QFont(self.font())
-        title_font.setPixelSize(20)
-        title_font.setWeight(QFont.Weight.DemiBold)
+        title_font.setPixelSize(25)
+        title_font.setWeight(QFont.Weight.Bold)
         p.setFont(title_font)
-        title_rect = QRectF(36, self.height() * 0.55, self.width() - 72, 32)
+        title_rect = QRectF(36, self.height() * 0.55, self.width() - 72, 36)
         p.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "你的下一张桌面风景")
 
         p.setPen(QColor(MUTED))
         sub_font = QFont(self.font())
-        sub_font.setPixelSize(12)
+        sub_font.setPixelSize(16)
         p.setFont(sub_font)
-        sub_rect = QRectF(36, self.height() * 0.55 + 30, self.width() - 72, 26)
+        sub_rect = QRectF(36, self.height() * 0.55 + 38, self.width() - 72, 48)
         p.drawText(
             sub_rect,
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            Qt.AlignmentFlag.AlignLeft.value | Qt.TextFlag.TextWordWrap.value,
             "填入 Access Key 后，Unsplash 的高清影像会在这里出现",
         )
 
         tag_font = QFont(self.font())
-        tag_font.setPixelSize(10)
+        tag_font.setPixelSize(13)
         tag_font.setWeight(QFont.Weight.DemiBold)
         p.setFont(tag_font)
         p.setPen(QColor(MUTED_DIM))
@@ -486,40 +486,40 @@ class PreviewCard(QWidget):
         # 左上角状态标签
         tag_text = self._tag or "预览"
         tag_font = QFont(self.font())
-        tag_font.setPixelSize(10)
+        tag_font.setPixelSize(13)
         tag_font.setWeight(QFont.Weight.DemiBold)
         p.setFont(tag_font)
         metrics = QFontMetrics(tag_font)
         tag_width = metrics.horizontalAdvance(tag_text) + 20
-        tag_rect = QRectF(20, 20, tag_width, 25)
+        tag_rect = QRectF(20, 20, tag_width, 28)
         p.setPen(QPen(QColor(255, 255, 255, 35), 1))
         p.setBrush(QColor(8, 11, 15, 160))
-        p.drawRoundedRect(tag_rect, 12.5, 12.5)
+        p.drawRoundedRect(tag_rect, 14, 14)
         p.setPen(QColor("#F2F5F8"))
         p.drawText(tag_rect, Qt.AlignmentFlag.AlignCenter, tag_text)
 
         # 底部标题 / 作者
         p.setPen(QColor("#FFFFFF"))
         title_font = QFont(self.font())
-        title_font.setPixelSize(21)
+        title_font.setPixelSize(26)
         title_font.setWeight(QFont.Weight.Bold)
         p.setFont(title_font)
         metrics = QFontMetrics(title_font)
         available = max(80, self.width() - 44)
         title = metrics.elidedText(self._title or "Untitled", Qt.TextElideMode.ElideRight, available)
         p.drawText(
-            QRectF(22, self.height() - 66, available, 30),
+            QRectF(22, self.height() - 74, available, 36),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             title,
         )
 
         p.setPen(QColor(220, 227, 235, 185))
         author_font = QFont(self.font())
-        author_font.setPixelSize(11)
+        author_font.setPixelSize(14)
         p.setFont(author_font)
         author = f"Photo by {self._author}" if self._author else ""
         p.drawText(
-            QRectF(22, self.height() - 34, available, 20),
+            QRectF(22, self.height() - 36, available, 24),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             author,
         )
@@ -538,7 +538,7 @@ class PreviewCard(QWidget):
 
         p.setPen(QColor(TEXT))
         font = QFont(self.font())
-        font.setPixelSize(11)
+        font.setPixelSize(14)
         p.setFont(font)
         p.drawText(
             QRectF(0, center.y() + 30, self.width(), 22),
@@ -582,6 +582,7 @@ class Toast(QLabel):
         super().__init__(parent)
         self.setObjectName("Toast")
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setWordWrap(True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setStyleSheet(
             f"""
@@ -590,7 +591,7 @@ class Toast(QLabel):
                 border: 1px solid {BORDER};
                 border-radius: 9px;
                 color: {TEXT};
-                font-size: 10px;
+                font-size: 14px;
                 padding: 9px 16px;
             }}
             """
@@ -613,13 +614,12 @@ class Toast(QLabel):
                 border: 1px solid {border};
                 border-radius: 9px;
                 color: {color};
-                font-size: 10px;
+                font-size: 14px;
                 padding: 9px 16px;
             }}
             """
         )
         self.setText(text)
-        self.adjustSize()
         self._reposition()
         self.show()
         self.raise_()
@@ -628,6 +628,8 @@ class Toast(QLabel):
     def _reposition(self) -> None:
         parent = self.parentWidget()
         if parent:
+            self.setMaximumWidth(max(1, parent.width() - 32))
+            self.adjustSize()
             x = max(16, (parent.width() - self.width()) // 2)
             y = max(16, parent.height() - self.height() - 104)
             self.move(x, y)
