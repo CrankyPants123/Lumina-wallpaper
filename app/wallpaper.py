@@ -1,0 +1,223 @@
+"""图片落盘、尺寸校验与 Windows 桌面壁纸设置。"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import os
+import re
+import sys
+from datetime import datetime
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageOps
+
+from .paths import WALLPAPER_DIR
+from .unsplash import (
+    NoSuitablePhoto,
+    UnsplashClient,
+    photo_summary,
+    render_url,
+)
+
+LOGGER = logging.getLogger(__name__)
+Image.MAX_IMAGE_PIXELS = 120_000_000
+KEEP_WALLPAPERS = 24
+
+
+class WallpaperError(Exception):
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+def prepare_wallpaper(
+    client: UnsplashClient,
+    photo: dict[str, Any],
+    width: int,
+    height: int,
+    directory: Path | None = None,
+) -> dict[str, Any]:
+    """下载原始分辨率、裁切到目标尺寸、设置为壁纸，并返回元数据。
+
+    整个过程在后台线程执行，不触碰 Qt 对象。
+    """
+    if width <= 0 or height <= 0:
+        raise WallpaperError("目标分辨率无效。")
+    target_dir = directory or WALLPAPER_DIR
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise WallpaperError(
+            f"无法创建壁纸缓存目录：{target_dir}\n"
+            "请检查目录写入权限；如果应用是从受限环境启动的，"
+            "请关闭后从文件资源管理器双击 exe 重新启动。"
+        ) from exc
+
+    url = render_url(photo, width, height)
+    LOGGER.info("下载壁纸 %s，目标 %s×%s", photo.get("id", "?"), width, height)
+    payload = client.download_bytes(url, referer="https://unsplash.com/")
+
+    try:
+        with Image.open(BytesIO(payload)) as opened:
+            image = ImageOps.exif_transpose(opened)
+            image.load()
+    except Exception as exc:
+        raise WallpaperError("下载到的文件不是有效图片，请换一张重试。") from exc
+
+    source_width, source_height = image.size
+    if source_width < width or source_height < height:
+        raise NoSuitablePhoto(
+            f"这张原图只有 {source_width} × {source_height}，低于目标 {width} × {height}，"
+            "已为你放弃，避免把图片放大后变糊。请换一张或降低目标分辨率。"
+        )
+
+    # 按目标比例裁切；只有原图足够大时才会缩放，且永远是缩小。
+    image = ImageOps.fit(
+        image.convert("RGB"),
+        (width, height),
+        method=Image.Resampling.LANCZOS,
+        centering=(0.5, 0.45),
+    )
+
+    photo_id = re.sub(r"[^A-Za-z0-9_-]", "", str(photo.get("id", "photo")))[:24] or "photo"
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    filename = f"lumina-{stamp}-{photo_id}-{width}x{height}.jpg"
+    final_path = target_dir / filename
+    temp_path = target_dir / f".{filename}.tmp"
+
+    try:
+        image.save(
+            temp_path,
+            format="JPEG",
+            quality=92,
+            optimize=True,
+            progressive=True,
+        )
+        os.replace(temp_path, final_path)
+    except Exception as exc:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise WallpaperError("壁纸文件写入失败，请检查磁盘空间。") from exc
+
+    # 只有确认图片已成功写入，才上报并更换桌面。
+    client.trigger_download(photo)
+    apply_wallpaper(final_path)
+
+    metadata = {
+        "file": str(final_path),
+        "width": width,
+        "height": height,
+        "source_width": source_width,
+        "source_height": source_height,
+        "applied_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "photo": photo_summary(photo),
+    }
+    prune_wallpapers(target_dir, keep=KEEP_WALLPAPERS, current=final_path)
+    LOGGER.info("壁纸已应用：%s", final_path)
+    return metadata
+
+
+def apply_wallpaper(path: Path) -> None:
+    if sys.platform != "win32":
+        raise WallpaperError("当前系统不是 Windows，无法设置桌面壁纸。")
+    resolved = Path(path).resolve()
+    if not resolved.is_file():
+        raise WallpaperError("壁纸文件不存在。")
+
+    SPI_SETDESKWALLPAPER = 0x0014
+    SPIF_UPDATEINIFILE = 0x01
+    SPIF_SENDCHANGE = 0x02
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SystemParametersInfoW.argtypes = [
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.c_wchar_p,
+        ctypes.c_uint,
+    ]
+    user32.SystemParametersInfoW.restype = ctypes.c_bool
+    result = user32.SystemParametersInfoW(
+        SPI_SETDESKWALLPAPER,
+        0,
+        str(resolved),
+        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+    )
+    if not result:
+        error_code = ctypes.get_last_error()
+        if error_code == 5:
+            raise WallpaperError(
+                "Windows 拒绝设置桌面壁纸：当前进程权限不足（错误码 5）。\n"
+                "请不要从聊天窗口或受限沙箱直接启动，改为在文件资源管理器中双击 "
+                "LuminaWallpaper.exe 重新打开。"
+            )
+        raise WallpaperError(
+            f"Windows 未能设置桌面壁纸（错误码 {error_code}），请稍后重试。"
+        )
+
+
+def prune_wallpapers(directory: Path, keep: int = KEEP_WALLPAPERS, current: Path | None = None) -> None:
+    try:
+        files = sorted(
+            (p for p in directory.glob("lumina-*.jpg") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return
+    current_resolved = current.resolve() if current else None
+    for old in files[keep:]:
+        try:
+            if current_resolved and old.resolve() == current_resolved:
+                continue
+            old.unlink()
+        except OSError:
+            LOGGER.debug("清理旧壁纸失败: %s", old)
+
+
+def current_wallpaper_path() -> Path | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        buffer = ctypes.create_unicode_buffer(32768)
+        SPI_GETDESKWALLPAPER = 0x0073
+        ok = ctypes.windll.user32.SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER, len(buffer), buffer, 0
+        )
+        if ok and buffer.value:
+            path = Path(buffer.value)
+            if path.is_file():
+                return path
+    except Exception:
+        pass
+    return None
+
+
+def open_in_explorer(path: Path) -> None:
+    if sys.platform == "win32":
+        os.startfile(str(path))  # type: ignore[attr-defined]
+    else:
+        import subprocess
+
+        subprocess.Popen(["xdg-open", str(path)])
+
+
+def human_bytes(num_bytes: int) -> str:
+    if num_bytes <= 0:
+        return "0 B"
+    size = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return "0 B"
+
+
+def human_file_size(path: Path) -> str:
+    try:
+        return human_bytes(path.stat().st_size)
+    except OSError:
+        return "—"

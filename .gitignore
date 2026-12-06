@@ -1,0 +1,29 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+pytest-of-*/
+build/
+dist/
+wheels/
+*.log
+
+# 编辑器和系统生成的文件
+.idea/
+*.iml
+.vscode/
+Thumbs.db
+desktop.ini
+
+# 本地测试和打包产物
+.testhome*/
+.packaged*/
+.single-instance-test/
+lumina-ui-*/
+lumina-dbg-*/
+lumina-menu-*/
+lumina-auth-*/
+docs/.original-wallpaper
+docs/demo-wallpaper.jpg
+docs/unsplash-example.jpg
+docs/tray-menu.png

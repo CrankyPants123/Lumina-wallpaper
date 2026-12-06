@@ -1,0 +1,357 @@
+"""Unsplash API 客户端。
+
+只使用 Client-ID（Access Key）即可调用的接口：
+  * GET /search/photos       按风格 / 关键词检索横图
+  * GET /photos/random       验证 Key
+  * GET links.download_location  按 API 规范标记一次下载
+
+真正的图片文件走 images.unsplash.com，不占用 API 配额。
+"""
+
+from __future__ import annotations
+
+import logging
+import random
+from dataclasses import dataclass
+from typing import Any, Iterable
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+import requests
+
+from . import __version__
+
+LOGGER = logging.getLogger(__name__)
+
+API_ROOT = "https://api.unsplash.com"
+USER_AGENT = f"LuminaWallpaper/{__version__} (Windows)"
+TIMEOUT = (12, 40)
+MAX_PHOTO_BYTES = 40 * 1024 * 1024
+MAX_PREVIEW_BYTES = 12 * 1024 * 1024
+
+
+class UnsplashError(Exception):
+    """可以直接展示给用户的 API / 网络错误。"""
+
+    def __init__(self, message: str, kind: str = "error") -> None:
+        super().__init__(message)
+        self.message = message
+        self.kind = kind
+
+
+class AuthError(UnsplashError):
+    def __init__(self, message: str) -> None:
+        super().__init__(message, "auth")
+
+
+class NetworkError(UnsplashError):
+    def __init__(self, message: str) -> None:
+        super().__init__(message, "network")
+
+
+class NoSuitablePhoto(UnsplashError):
+    def __init__(self, message: str) -> None:
+        super().__init__(message, "no_photo")
+
+
+@dataclass
+class PhotoCandidate:
+    photo: dict[str, Any]
+    query: str
+    style_label: str = ""
+
+
+def photo_summary(photo: dict[str, Any]) -> dict[str, Any]:
+    """只保留展示 / 重新下载所需的字段，避免配置文件无限膨胀。"""
+    user = photo.get("user") or {}
+    links = photo.get("links") or {}
+    urls = photo.get("urls") or {}
+    return {
+        "id": photo.get("id", ""),
+        "width": photo.get("width", 0),
+        "height": photo.get("height", 0),
+        "color": photo.get("color", "#14171C"),
+        "description": photo.get("description") or "",
+        "alt_description": photo.get("alt_description") or "",
+        "user": {
+            "name": user.get("name", "Unsplash 摄影师"),
+            "username": user.get("username", ""),
+            "link": user.get("links", {}).get("html", ""),
+        },
+        "links": {
+            "html": links.get("html", ""),
+            "download_location": links.get("download_location", ""),
+        },
+        "urls": {
+            "raw": urls.get("raw", ""),
+            "regular": urls.get("regular", ""),
+            "small": urls.get("small", ""),
+        },
+    }
+
+
+def render_url(photo: dict[str, Any], width: int, height: int) -> str:
+    """构造 Unsplash 原图 URL，让服务端直接裁切到目标分辨率。"""
+    raw = (photo.get("urls") or {}).get("raw") or ""
+    if not raw:
+        raise NoSuitablePhoto("这张图片没有可用的原图地址，请换一张试试。")
+    parts = urlsplit(raw)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query.update(
+        {
+            "w": str(width),
+            "h": str(height),
+            "fit": "crop",
+            "crop": "entropy",
+            "fm": "jpg",
+            "q": "92",
+            "dpr": "1",
+        }
+    )
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
+def photo_page_url(photo: dict[str, Any]) -> str:
+    return (photo.get("links") or {}).get("html") or (
+        f"https://unsplash.com/photos/{photo.get('id', '')}"
+    )
+
+
+def photographer_name(photo: dict[str, Any]) -> str:
+    return (photo.get("user") or {}).get("name") or "Unsplash 摄影师"
+
+
+def with_attribution(url: str, source: str = "lumina_wallpaper") -> str:
+    """按 Unsplash 指南给回链加上来源标识。"""
+    if not url:
+        return "https://unsplash.com/?utm_source=lumina_wallpaper&utm_medium=referral"
+    parts = urlsplit(url)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query["utm_source"] = source
+    query["utm_medium"] = "referral"
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
+def photo_title(photo: dict[str, Any]) -> str:
+    text = photo.get("description") or photo.get("alt_description") or ""
+    text = " ".join(str(text).split())
+    if not text:
+        return "Untitled"
+    return text[0].upper() + text[1:]
+
+
+class UnsplashClient:
+    def __init__(self, access_key: str, session: requests.Session | None = None) -> None:
+        self.access_key = (access_key or "").strip()
+        self.session = session or requests.Session()
+        self.session.headers.update(
+            {
+                "Authorization": f"Client-ID {self.access_key}",
+                "Accept-Version": "v1",
+                "User-Agent": USER_AGENT,
+            }
+        )
+
+    def close(self) -> None:
+        self.session.close()
+
+    # ------------------------------------------------------------------ API
+    def _api_get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        if not self.access_key:
+            raise AuthError("请先填写 Unsplash Access Key。")
+        url = f"{API_ROOT}{path}"
+        try:
+            response = self.session.get(url, params=params, timeout=TIMEOUT)
+        except requests.exceptions.Timeout as exc:
+            raise NetworkError("连接 Unsplash 超时，请检查网络后重试。") from exc
+        except requests.exceptions.SSLError as exc:
+            raise NetworkError("无法建立安全连接，请检查系统时间或网络代理。") from exc
+        except requests.exceptions.RequestException as exc:
+            raise NetworkError("无法连接 Unsplash，请检查网络后重试。") from exc
+
+        if response.status_code == 401:
+            raise AuthError("Access Key 无效或已失效，请重新填写。")
+        if response.status_code == 403:
+            raise UnsplashError(
+                "请求被 Unsplash 拒绝：请确认 Key 权限正常，或稍后再试（免费应用每小时限 50 次）。",
+                "forbidden",
+            )
+        if response.status_code == 429:
+            raise UnsplashError("请求太频繁，已触发 Unsplash 限流，请稍后再试。", "rate_limit")
+        if response.status_code >= 500:
+            raise UnsplashError("Unsplash 服务暂时不可用，请稍后重试。", "server")
+        if response.status_code >= 400:
+            raise UnsplashError(f"Unsplash 返回异常（HTTP {response.status_code}）。", "http")
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise UnsplashError("Unsplash 返回了无法解析的数据。", "bad_response") from exc
+
+    def verify_key(self) -> dict[str, Any]:
+        """用一次随机图片请求验证 Key；返回图片对象。"""
+        data = self._api_get(
+            "/photos/random",
+            {"query": "wallpaper", "orientation": "landscape", "content_filter": "high"},
+        )
+        if not isinstance(data, dict) or not data.get("id"):
+            raise UnsplashError("Key 校验失败：返回数据不完整。", "bad_response")
+        return data
+
+    def search(
+        self,
+        query: str,
+        width: int,
+        height: int,
+        page: int = 1,
+        per_page: int = 30,
+    ) -> tuple[list[dict[str, Any]], int]:
+        orientation = "portrait" if height > width else "landscape"
+        data = self._api_get(
+            "/search/photos",
+            {
+                "query": query,
+                "orientation": orientation,
+                "content_filter": "high",
+                "per_page": per_page,
+                "page": page,
+                "order_by": "relevant",
+            },
+        )
+        results = data.get("results") if isinstance(data, dict) else None
+        total_pages = int(data.get("total_pages") or 0) if isinstance(data, dict) else 0
+        if not isinstance(results, list):
+            raise UnsplashError("检索结果格式异常，请稍后重试。", "bad_response")
+        suitable = [
+            p
+            for p in results
+            if not p.get("premium")
+            and not p.get("plus")
+            and self._is_large_enough(p, width, height)
+        ]
+        return suitable, total_pages
+
+    @staticmethod
+    def _is_large_enough(photo: dict[str, Any], width: int, height: int) -> bool:
+        try:
+            return int(photo.get("width", 0)) >= width and int(photo.get("height", 0)) >= height
+        except (TypeError, ValueError):
+            return False
+
+    def find_photo(
+        self,
+        queries: Iterable[str | tuple[str, str]],
+        width: int,
+        height: int,
+        rng: random.Random | None = None,
+    ) -> PhotoCandidate:
+        """从查询池中随机挑选风格，最多检索两页，保证原图不小于目标分辨率。"""
+        pool: list[tuple[str, str]] = []
+        for item in queries:
+            if isinstance(item, (tuple, list)) and len(item) >= 2:
+                query, label = str(item[0]).strip(), str(item[1]).strip()
+            else:
+                query = str(item).strip()
+                label = query
+            if query:
+                pool.append((query, label or query))
+        if not pool:
+            pool = [("wallpaper", "随机")]
+        chooser = rng or random
+        total_pages = 0
+        for attempt in range(2):
+            query, label = chooser.choice(pool)
+            if attempt == 0:
+                page = 1
+            else:
+                page = chooser.randint(2, max(2, min(total_pages, 5)))
+            # 鉴权、限流、网络错误必须原样上抛，不能伪装成“没有找到合适的图”。
+            suitable, total_pages = self.search(query, width, height, page=page)
+            suitable = [
+                p
+                for p in suitable
+                if self._is_large_enough(p, width, height)
+                and not p.get("premium")
+                and not p.get("plus")
+            ]
+            if suitable:
+                photo = chooser.choice(suitable)
+                return PhotoCandidate(photo=photo, query=query, style_label=label)
+            # 第一页没找到时，如果还有后续页，再试一次。
+            if total_pages <= 1 and attempt == 0:
+                continue
+        raise NoSuitablePhoto(
+            f"没有找到尺寸不低于 {width} × {height} 的原图。"
+            "可以换一个风格、减少关键词，或把目标分辨率调低一些。"
+        )
+
+    # --------------------------------------------------------------- images
+    def download_bytes(
+        self,
+        url: str,
+        max_bytes: int = MAX_PHOTO_BYTES,
+        referer: str | None = None,
+    ) -> bytes:
+        if not url:
+            raise NetworkError("图片地址为空。")
+        headers = {"User-Agent": USER_AGENT, "Accept": "image/*,*/*;q=0.8"}
+        if referer:
+            headers["Referer"] = referer
+        try:
+            with self.session.get(
+                url, headers=headers, stream=True, timeout=TIMEOUT
+            ) as response:
+                if response.status_code >= 400:
+                    raise NetworkError(f"图片下载失败（HTTP {response.status_code}）。")
+                length = response.headers.get("Content-Length")
+                if length and int(length) > max_bytes:
+                    raise NetworkError("图片文件异常地大，已取消下载。")
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in response.iter_content(64 * 1024):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise NetworkError("图片文件超过大小限制，已取消下载。")
+                    chunks.append(chunk)
+                if not chunks:
+                    raise NetworkError("下载到的图片为空，请重试。")
+                return b"".join(chunks)
+        except requests.exceptions.Timeout as exc:
+            raise NetworkError("图片下载超时，请检查网络后重试。") from exc
+        except requests.exceptions.RequestException as exc:
+            raise NetworkError("图片下载失败，请检查网络后重试。") from exc
+
+    def fetch_preview(self, photo: dict[str, Any]) -> bytes:
+        url = (photo.get("urls") or {}).get("regular") or (
+            photo.get("urls") or {}
+        ).get("small", "")
+        return self.download_bytes(url, max_bytes=MAX_PREVIEW_BYTES)
+
+    def trigger_download(self, photo: dict[str, Any]) -> bool:
+        """按 Unsplash API 指南上报下载。失败不影响壁纸设置。"""
+        location = (photo.get("links") or {}).get("download_location") or ""
+        if not location or not self.access_key:
+            return False
+        try:
+            response = self.session.get(location, timeout=(8, 20))
+            return response.status_code < 400
+        except requests.exceptions.RequestException:
+            LOGGER.info("上报 download_location 失败（不影响壁纸设置）")
+            return False
+
+
+def build_queries(selected_styles: list[str], custom_keywords: str) -> list[tuple[str, str]]:
+    """返回 (查询词, 展示用风格名) 列表；自定义关键词也作为独立候选。"""
+    from .styles import STYLE_BY_ID
+
+    queries: list[tuple[str, str]] = []
+    for style_id in selected_styles:
+        style = STYLE_BY_ID.get(style_id)
+        if style:
+            queries.append((style.query, style.label))
+    custom = " ".join((custom_keywords or "").split())
+    if custom:
+        queries.append((custom, custom))
+    if not queries:
+        queries.append(("wallpaper", "随机"))
+    return queries
