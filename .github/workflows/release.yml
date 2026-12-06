@@ -53,6 +53,27 @@ jobs:
           ref: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.source_ref }}
           fetch-depth: 1
 
+      - name: Resolve existing release tag
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $wanted = "$env:TARGET_TAG".Trim()
+          $releases = gh release list --limit 100 --json tagName | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to list GitHub releases."
+          }
+          $match = $releases |
+            Where-Object { $_.tagName -ieq $wanted } |
+            Select-Object -First 1
+          if (-not $match) {
+            $available = ($releases | ForEach-Object { $_.tagName }) -join ", "
+            throw "No GitHub release matches '$wanted'. Existing releases: $available"
+          }
+          $resolved = $match.tagName
+          "RESOLVED_TAG=$resolved" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Requested tag '$wanted'; using existing release tag '$resolved'."
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -158,9 +179,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view $env:TARGET_TAG --json tagName | Out-Null
+          $tag = $env:RESOLVED_TAG
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw "Release tag was not resolved."
+          }
+
+          gh release view $tag --json tagName | Out-Null
           if ($LASTEXITCODE -ne 0) {
-            throw "GitHub release '$env:TARGET_TAG' was not found. Publish the release first."
+            throw "GitHub release '$tag' was not found. Publish the release first."
           }
 
           $installer = Get-ChildItem "dist\installer\LuminaWallpaper-Setup-*.exe" |
@@ -168,7 +194,7 @@ jobs:
           $portable = Get-Item -LiteralPath "dist\LuminaWallpaper-$env:VERSION-portable.zip"
           $checksums = Get-Item -LiteralPath "dist\SHA256SUMS.txt"
 
-          gh release upload $env:TARGET_TAG $installer.FullName $portable.FullName $checksums.FullName --clobber
+          gh release upload $tag $installer.FullName $portable.FullName $checksums.FullName --clobber
           if ($LASTEXITCODE -ne 0) {
             throw "Uploading release assets failed."
           }
@@ -176,12 +202,13 @@ jobs:
       - name: Write job summary
         shell: pwsh
         run: |
-          @"
-          ### Windows release assets uploaded
-
-          - Tag: `${{ env.TARGET_TAG }}`
-          - Version: `${{ env.VERSION }}`
-          - Installer: `LuminaWallpaper-Setup-${{ env.VERSION }}.exe`
-          - Portable: `LuminaWallpaper-${{ env.VERSION }}-portable.zip`
-          - Checksums: `SHA256SUMS.txt`
-          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $lines = @(
+            "### Windows release assets uploaded",
+            "",
+            "- Tag: ``$env:RESOLVED_TAG``",
+            "- Version: ``$env:VERSION``",
+            "- Installer: ``LuminaWallpaper-Setup-$env:VERSION.exe``",
+            "- Portable: ``LuminaWallpaper-$env:VERSION-portable.zip``",
+            "- Checksums: ``SHA256SUMS.txt``"
+          )
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
