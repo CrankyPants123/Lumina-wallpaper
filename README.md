@@ -1,5 +1,7 @@
 # 流光壁纸 · Lumina Wallpaper
 
+[English](README.en.md)
+
 一个面向 Windows 的 Unsplash 桌面壁纸客户端。界面参考 macOS 上的 Unsplash Wallpaper：安静、克制，把照片和设置放在同一屏里。使用 Python + PySide6 实现。
 
 ![流光壁纸主界面](docs/ui-onboarding.png)
@@ -10,7 +12,7 @@
 
 - **Unsplash Access Key**：主界面顶部直接粘贴，验证后立即生效；也可以随时在「设置 → Unsplash 账户」里更换。
 - **按屏幕物理分辨率下载**：自动识别主显示器真实像素（在 4K + 125% 缩放的环境下识别为 `3840 × 2160`，不是 `3072 × 1728`）。也支持 4K / 2K / 1080p / 超宽屏 / 5K 预设和自定义宽高。
-- **绝不拿低清图硬撑 4K**：先按原图元数据筛选，下载后再用 Pillow 校验实际像素；任何一边低于目标分辨率都会放弃并提示，不会上传放大。
+- **校验原图尺寸**：先按原图元数据筛选，下载后再用 Pillow 校验实际像素。任一边低于目标分辨率时会跳过该图片，避免放大低清图片。
 - **风格筛选**：16 个中文预设（自然、山川、海洋、森林、城市、建筑、极简、抽象、星空、夜景、纹理、旅行、花卉、动物、秋色、沙漠），可多选；另支持自定义英文关键词。每次更换从选中的风格 / 关键词中随机挑一种。
 - **自动更换**：每小时、每天、每周、每月四档；可暂停、可随时立即更换。下次更换时间持久化，应用关闭期间错过的更换会在下次启动后补上，失败会自动重试。
 - **托盘控制**：常驻系统托盘。右键菜单可以直接「立即更换」、暂停/恢复自动更换、切换四档频率、打开设置或退出。
@@ -19,47 +21,32 @@
 
 ## 快速开始
 
-### 方式一：运行打包好的程序
+### 从源码运行
 
-项目已经包含免安装版，可以直接解压：
-
-```text
-dist\LuminaWallpaper-portable.zip
-```
-
-解压后双击 `LuminaWallpaper\LuminaWallpaper.exe`；也可以直接运行未压缩的：
-
-```text
-dist\LuminaWallpaper\LuminaWallpaper.exe
-```
-
-这是免安装版，**需要把整个 `LuminaWallpaper` 文件夹一起复制**，不能只拿 exe。首次启动可能会被 Windows Defender / SmartScreen 询问，这是 PyInstaller 打包程序的常见现象；源代码在本目录，可自行审查或重新打包。
-
-> **请从文件资源管理器双击 exe。** 不要从聊天窗口、远程控制软件或沙箱的「文件卡片」直接打开：这些环境可能把进程降为 Windows 低权限（Low Integrity），导致 `%LOCALAPPDATA%` 写入被拒绝，并且 Windows 会拒绝更换壁纸（典型错误是 `[WinError 5] 拒绝访问`）。如果看到这类提示，请完全退出应用，在资源管理器中重新双击 exe，再重新填写 Key。
-
-### 方式二：从源码运行
-
-要求 Windows 10/11、Python 3.10+（推荐 3.12）。
+要求 Windows 10 或 11 和 Python 3.10 以上版本，推荐 Python 3.12。在项目根目录打开普通的 PowerShell 窗口，运行以下命令。
 
 ```powershell
-cd D:\MyWallpaper
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\pythonw.exe main.py
 ```
 
-调试时可以改用 `python.exe main.py` 查看控制台日志，或加 `--debug`。
+调试时可以使用 `.\.venv\Scripts\python.exe main.py --debug` 查看控制台日志。
+
+### 运行便携版
+
+按[开发与打包](#开发与打包)构建后，在文件资源管理器中双击 `dist\LuminaWallpaper\LuminaWallpaper.exe`。已有便携版压缩包的话，先完整解压。移动或分享程序时请一并复制整个 `LuminaWallpaper` 文件夹。Windows SmartScreen 可能会提示打包程序的发布者未知。
 
 ## 填写 Unsplash Access Key
 
 1. 打开 <https://unsplash.com/developers>，登录后进入 **Your apps → New application**。
 2. 勾选并接受 Unsplash API 使用条款（照片仅用于展示，应用需要遵守 API 指南）。
-3. 创建应用后，复制 **Access Key**（不是 Secret key）。
+3. 创建应用后，复制 **Access Key**。
 4. 回到流光壁纸，把 Key 粘贴到主界面顶部的「连接 Unsplash」输入框，点击「保存并连接」。
 
 验证成功后应用会立刻拉取一张预览，状态变成「已连接」。Key 只保存在本机的配置文件中。
 
-> Unsplash 的免费 Demo 应用默认限制为 **每小时 50 次 API 请求**。正常更换一次通常消耗 1～2 次请求；如果频繁点预览/更换后看到 403，等一段时间即可。
+> Unsplash 的 Demo 应用默认限制为 **每小时 50 次 API 请求**。达到上限后，等待配额恢复再试。详见 [Unsplash API 请求限额](https://unsplash.com/documentation#rate-limiting)。
 
 ## 使用说明
 
@@ -68,7 +55,7 @@ python -m venv .venv
 - 点击风格标签可多选；每换一次壁纸，会从所选风格（以及自定义关键词）里随机挑一个查询词。
 - 一个都不选且关键词为空时，等价于「随机壁纸」。
 - 自定义关键词支持英文逗号/空格，例如 `misty forest, long exposure`。Unsplash 对英文检索更准确。
-- 右侧「换一张预览」只获取图片预览，不改变桌面；预览加载后主按钮会变成「应用这张壁纸」，确认后再下载目标分辨率并设置。
+- 点击「仅预览」或「换一张预览」可查看照片。预览加载后，点击「应用这张壁纸」会下载目标分辨率的图片并设置为桌面壁纸。
 - 托盘里的「立即更换壁纸」会跳过确认，直接搜索 → 下载 → 设置。
 
 ### 分辨率
@@ -109,9 +96,9 @@ python -m venv .venv
 └─ cache\wallpapers\*.jpg      # 最近 24 张壁纸
 ```
 
-- `config.json` 中的 Access Key 为明文。Unsplash Access Key 是公开的 Client-ID，不是密码；如果你在共享电脑上使用，请注意这一点。
+- `config.json` 中的 Access Key 以明文保存。分享日志或项目文件时，请把该配置文件留在本机。
 - 应用只与 `api.unsplash.com`、`images.unsplash.com` 通信，不会把 Key 发送到其他服务器。
-- 壁纸文件只用于本地设置桌面；删除缓存不会影响当前壁纸。
+- 壁纸文件用于本地设置桌面。
 
 ## 开发与打包
 
@@ -129,7 +116,7 @@ python -m venv .venv
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-打包使用 PyInstaller 的 onedir 模式，体积比 onefile 大一些，但启动快、被杀毒软件误报的概率低。
+打包使用 PyInstaller 的 onedir 模式，生成的目录包含可执行文件及其运行依赖。
 
 ### 目录结构
 
@@ -160,15 +147,15 @@ tools/
 
 ### 提示 `[WinError 5] 拒绝访问` 或无法写入 `AppData\Local\LuminaWallpaper`
 
-这通常不是 Unsplash Key 的问题，而是应用被低权限环境启动了。低权限进程不能写 `%LOCALAPPDATA%`，Windows 也会拒绝它更换桌面壁纸。
+应用以 Windows 低完整性级别运行时，可能无法写入 `%LOCALAPPDATA%` 或设置桌面壁纸。
 
 处理方式：
 
 1. 完全退出当前应用（如果关闭窗口只是隐藏到了托盘，请右键托盘图标 →「退出」）。
-2. 打开文件资源管理器，进入解压后的 `LuminaWallpaper` 文件夹，双击 `LuminaWallpaper.exe`。
-3. 重新填写 Access Key（低权限时 Key 无法保存）。
+2. 将完整的便携版文件夹解压或复制到普通的本地用户目录，例如「文档」，再在文件资源管理器中双击 `LuminaWallpaper.exe`。从源码运行时，也请在普通本地用户目录的项目副本中创建虚拟环境。
+3. 应用显示「未连接」时，重新填写 Access Key。
 
-新版应用检测到低权限时会直接给出提示，并在这种情况下不创建托盘图标，避免关闭窗口后单实例把再次启动挡住。正常从资源管理器双击启动时进程是 Medium Integrity，不会出现这个问题。
+即使从资源管理器启动，继承了低完整性标记的可执行文件仍会受到限制。检测到低完整性时，应用会显示提示，关闭窗口即可退出。 [Windows 完整性级别说明](https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control)
 
 ### 托盘图标不见了
 
@@ -176,7 +163,7 @@ Windows 可能把它收进了任务栏右下角的「显示隐藏的图标」区
 
 ### Unsplash 返回 403 / 429
 
-免费 Demo 应用限制为每小时 50 次 API 请求；等待一段时间再试。也可以减少频繁预览操作。
+如果错误提示已达到请求限额，等待配额恢复再试。持续收到 403 时，请在 Unsplash 开发者后台检查应用和 Access Key 的状态。
 
 ## 已知边界
 
