@@ -1,11 +1,10 @@
-"""用 Windows 互斥体限制实例数量，用本地套接字唤起已有窗口。"""
+"""用本地套接字限制实例数量；Windows 额外使用命名互斥体原子抢占。"""
 
 from __future__ import annotations
 
 import ctypes
 import logging
 import sys
-from ctypes import wintypes
 from time import monotonic, sleep
 
 from PySide6.QtCore import QObject, Signal
@@ -14,6 +13,8 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 LOGGER = logging.getLogger(__name__)
 
 if sys.platform == "win32":
+    from ctypes import wintypes
+
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _kernel32.CreateMutexExW.argtypes = [
         ctypes.c_void_p, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD

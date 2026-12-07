@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH)
@@ -10,7 +11,7 @@ a = Analysis(
     pathex=[str(ROOT)],
     binaries=[],
     datas=[(str(assets), "assets")],
-    hiddenimports=["PySide6.QtNetwork"],
+    hiddenimports=["PySide6.QtNetwork", "app.linux_wallpaper"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -19,11 +20,7 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    [],
-    exclude_binaries=True,
+exe_options = dict(
     name="LuminaWallpaper",
     debug=False,
     bootloader_ignore_signals=False,
@@ -35,8 +32,17 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=str(assets / "icon.ico"),
-    version=str(assets / "version_info.txt"),
+)
+if sys.platform == "win32":
+    exe_options["icon"] = str(assets / "icon.ico")
+    exe_options["version"] = str(assets / "version_info.txt")
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    **exe_options,
 )
 
 coll = COLLECT(

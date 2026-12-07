@@ -1,7 +1,8 @@
-"""深色 / 浅色主题，以及跟随 Windows 系统的自动模式。"""
+"""深色 / 浅色主题，以及跟随 Windows / Linux 桌面主题的自动模式。"""
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -193,13 +194,25 @@ def rgba(color: str, alpha: float) -> str:
 
 def _font_family() -> str:
     families = set(QFontDatabase.families())
-    for candidate in ("Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI"):
+    for candidate in (
+        "Microsoft YaHei UI",
+        "Microsoft YaHei",
+        "PingFang SC",
+        "Noto Sans CJK SC",
+        "Noto Sans SC",
+        "Source Han Sans SC",
+        "WenQuanYi Micro Hei",
+        "Segoe UI",
+        "DejaVu Sans",
+    ):
         if candidate in families:
             return candidate
-    return "Segoe UI"
+    return "Sans Serif"
 
 
 def _windows_theme() -> str | None:
+    if sys.platform != "win32":
+        return None
     try:
         import winreg
 

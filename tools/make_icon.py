@@ -40,7 +40,11 @@ def render_svg(svg_path: Path, size: int, target: Path) -> None:
 
 
 def main() -> None:
-    if sys.platform == "win32":
+    if sys.platform == "win32" or (
+        sys.platform.startswith("linux")
+        and not os.environ.get("DISPLAY")
+        and not os.environ.get("WAYLAND_DISPLAY")
+    ):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtGui import QGuiApplication
 

@@ -1,4 +1,4 @@
-"""流光壁纸 —— Unsplash Windows 桌面壁纸客户端。
+"""流光壁纸 —— Unsplash Windows / Linux 桌面壁纸客户端。
 
 启动方式：
     python main.py
@@ -105,6 +105,9 @@ def main() -> int:
     app.setOrganizationName("Lumina")
     app.setApplicationVersion(__version__)
     app.setQuitOnLastWindowClosed(False)
+    if sys.platform.startswith("linux"):
+        # 与 Linux 安装包的 .desktop 文件同名，便于 Wayland 任务栏归组。
+        app.setDesktopFileName("lumina-wallpaper")
     _set_app_user_model_id()
 
     from app.single_instance import SingleInstance

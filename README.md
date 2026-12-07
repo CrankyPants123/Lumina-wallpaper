@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-一个面向 Windows 的 Unsplash 桌面壁纸客户端。界面参考 macOS 上的 Unsplash Wallpaper：安静、克制，把照片和设置放在同一屏里。使用 Python + PySide6 实现。
+一个面向 Windows 和 Linux 的 Unsplash 桌面壁纸客户端。界面参考 macOS 上的 Unsplash Wallpaper：安静、克制，把照片和设置放在同一屏里。使用 Python + PySide6 实现。
 
 ![流光壁纸主界面](docs/ui-onboarding.png)
 
@@ -15,7 +15,8 @@
 - **校验原图尺寸**：先按原图元数据筛选，下载后再用 Pillow 校验实际像素。任一边低于目标分辨率时会跳过该图片，避免放大低清图片。
 - **风格筛选**：16 个中文预设（自然、山川、海洋、森林、城市、建筑、极简、抽象、星空、夜景、纹理、旅行、花卉、动物、秋色、沙漠），可多选；另支持自定义英文关键词。每次更换从选中的风格 / 关键词中随机挑一种。
 - **历史与收藏**：从左侧「历史」浏览本机壁纸缓存。悬浮可查看图片信息，右键可设为壁纸或收藏。收藏的图片可以单独筛选。
-- **外观**：深色、浅色、跟随系统三种模式，切换即时生效；跟随系统时也会随 Windows 主题变化。
+- **外观**：深色、浅色、跟随系统三种模式，切换即时生效；跟随系统时也会随桌面主题变化。
+- **Windows / Linux**：Windows 使用系统 SPI 设置壁纸；Linux 自动识别 GNOME、KDE Plasma、XFCE、Cinnamon、MATE、Sway、Hyprland 等桌面并调用对应工具。
 - **自动更换**：每小时、每天、每周、每月四档；可暂停、可随时立即更换。下次更换时间持久化，应用关闭期间错过的更换会在下次启动后补上，失败会自动重试。
 - **托盘控制**：常驻系统托盘。右键菜单可以直接「立即更换」、暂停/恢复自动更换、切换四档频率、打开设置或退出。
 - **接近原生的使用体验**：关闭窗口可最小化到托盘、开机静默启动、更换后系统通知、单实例运行、自适应深色/浅色标题栏。
@@ -23,7 +24,7 @@
 
 ## 快速开始
 
-### 从源码运行
+### 从源码运行（Windows）
 
 要求 Windows 10 或 11 和 Python 3.10 以上版本，推荐 Python 3.12。在项目根目录打开普通的 PowerShell 窗口，运行以下命令。
 
@@ -35,7 +36,56 @@ python -m venv .venv
 
 调试时可以使用 `.\.venv\Scripts\python.exe main.py --debug` 查看控制台日志。
 
-### 运行便携版
+### 从源码运行（Linux）
+
+要求 Python 3.10 以上（推荐 3.12）和 `python3-venv`。Debian / Ubuntu 还需要 Qt 常用的 xcb 运行库：
+
+```bash
+sudo apt install python3-venv libxcb-cursor0 fonts-noto-cjk
+
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python main.py
+```
+
+Linux 没有统一的壁纸接口，应用会根据当前桌面环境自动选择工具：
+
+| 桌面环境 | 使用的工具 |
+| --- | --- |
+| GNOME、Cinnamon、MATE | `gsettings` |
+| KDE Plasma | `plasma-apply-wallpaperimage`，或 `qdbus` / `qdbus6` |
+| XFCE | `xfconf-query` |
+| Sway | `swaymsg` |
+| Hyprland | `hyprctl` + 运行中的 `hyprpaper` |
+| 其他 X11 桌面 | `feh`、`nitrogen`、`hsetroot` 或 `xwallpaper` |
+
+这些工具通常随桌面环境安装；缺失时应用会提示需要安装哪一个。GNOME 的托盘图标依赖 AppIndicator / StatusNotifier 支持，必要时需要安装对应扩展。开机启动会写入 `~/.config/autostart/LuminaWallpaper.desktop`。
+
+### Linux 安装包
+
+GitHub Release 会附带四个 Linux 安装包：
+
+- `lumina-wallpaper_<版本>_amd64.deb` / `lumina-wallpaper_<版本>_arm64.deb`
+- `lumina-wallpaper-<版本>-1.x86_64.rpm` / `lumina-wallpaper-<版本>-1.aarch64.rpm`
+
+Debian / Ubuntu 安装：
+
+```bash
+sudo apt install ./lumina-wallpaper_<版本>_amd64.deb
+```
+
+Fedora / RHEL 系安装：
+
+```bash
+sudo dnf install ./lumina-wallpaper-<版本>-1.x86_64.rpm
+```
+
+安装后可以从应用菜单打开，也可以在终端运行 `lumina-wallpaper`。程序安装在 `/opt/lumina-wallpaper/`。
+
+Linux 包在 Ubuntu 24.04 上构建，要求 glibc 2.39 或更新版本（Ubuntu 24.04+、Debian 13+ 等）。
+
+### 运行便携版（Windows）
 
 按[开发与打包](#开发与打包)构建后，在文件资源管理器中双击 `dist\LuminaWallpaper\LuminaWallpaper.exe`。已有便携版压缩包的话，先完整解压。移动或分享程序时请一并复制整个 `LuminaWallpaper` 文件夹。Windows SmartScreen 可能会提示打包程序的发布者未知。
 
@@ -64,7 +114,7 @@ python -m venv .venv
 
 ### 分辨率
 
-「自动」使用主显示器的**物理像素**。应用在创建窗口之前调用了 Windows Per-Monitor V2 DPI 感知，因此高缩放比例不会把 4K 误报成 1080p/2K。
+「自动」使用主显示器的**物理像素**。Windows 下应用在创建窗口之前启用了 Per-Monitor V2 DPI 感知；Linux 下用 Qt 的屏幕几何尺寸乘以 `devicePixelRatio` 计算，因此高缩放比例不会把 4K 误报成 1080p/2K。
 
 选择预设或自定义时，应用会：
 
@@ -73,7 +123,7 @@ python -m venv .venv
 3. 下载到本地后用 Pillow 再核对一次实际像素；
 4. 用 `ImageOps.fit` 以中心略偏上的位置裁切到精确的目标尺寸，只缩小，不放大。
 
-因此即使选择 3840×2160，最终文件也一定是 3840×2160。若目标低于屏幕，Windows 仍会为了铺满桌面而放大显示——界面会给出提示；想要最清晰就选「自动」或 4K。
+因此即使选择 3840×2160，最终文件也一定是 3840×2160。若目标低于屏幕，系统仍可能为了铺满桌面而放大显示；想要最清晰就选「自动」或 4K。
 
 ### 自动更换与托盘
 
@@ -86,19 +136,22 @@ python -m venv .venv
   - 更换频率（每小时 / 每天 / 每周 / 每月）
   - 设置…
   - 退出
-- 托盘图标可能被 Windows 收进「显示隐藏的图标」里，可以把它拖到任务栏常驻区域。
-- 开启「开机自动启动」后，登录 Windows 时会以 `--minimized` 静默启动到托盘（前提是已经配置了 Key）。
+- Windows 的托盘图标可能被收进「显示隐藏的图标」里，可以把它拖到任务栏常驻区域；Linux 的托盘由 StatusNotifier / AppIndicator 提供，GNOME 可能需要安装扩展。
+- 开启「开机自动启动」后，登录系统时会以 `--minimized` 启动到托盘（前提是已经配置了 Key，且托盘可用）。Windows 使用注册表 Run 项，Linux 使用 XDG autostart。
 
 ## 数据与隐私
 
-应用数据位于：
+应用数据位置：
+
+- Windows：`%LOCALAPPDATA%\LuminaWallpaper\`
+- Linux：`${XDG_DATA_HOME:-~/.local/share}/LuminaWallpaper/`
 
 ```text
-%LOCALAPPDATA%\LuminaWallpaper\
+LuminaWallpaper/
 ├─ config.json                 # 设置、Access Key、上次照片信息
 ├─ lumina.log                  # 滚动日志（不含完整 Key）
-├─ cache\wallpapers\           # 最近 24 张壁纸及照片信息
-└─ favorites\                  # 收藏的原图及照片信息
+├─ cache/wallpapers/           # 最近 24 张壁纸及照片信息
+└─ favorites/                  # 收藏的原图及照片信息
 ```
 
 - `config.json` 中的 Access Key 以明文保存。分享日志或项目文件时，请把该配置文件留在本机。
@@ -107,6 +160,8 @@ python -m venv .venv
 - 收藏保存在缓存目录之外，清理旧缓存时会保留。
 
 ## 开发与打包
+
+Windows：
 
 ```powershell
 # 安装开发依赖
@@ -122,7 +177,26 @@ python -m venv .venv
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
+Linux：
+
+```bash
+python3 -m venv .venv-linux
+. .venv-linux/bin/activate
+python -m pip install -r requirements-dev.txt
+pytest -q
+
+# 构建 Linux onedir 目录和 dist/LuminaWallpaper-linux-*.tar.gz
+bash build-linux.sh
+```
+
 打包使用 PyInstaller 的 onedir 模式，生成的目录包含可执行文件及其运行依赖。
+
+GitHub Actions 会在发布 Release 时自动构建：
+
+- `.github/workflows/release.yml`：Windows 安装包、便携 zip 和校验文件
+- `.github/workflows/linux-packages.yml`：x86_64 / aarch64 的 `.deb` 和 `.rpm`
+
+Linux 包使用 nFPM 构建，也支持在 Actions 页面手动触发；需要先创建对应的 Release。包内包含桌面入口、hicolor 图标、`/opt` 下的完整 onedir 应用及 `/usr/bin/lumina-wallpaper` 软链接。
 
 ### 目录结构
 
@@ -130,20 +204,23 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 main.py                     # 入口：DPI、单实例、QApplication、托盘
 app/
   config.py                 # Settings 数据类、校验、原子保存
-  display.py                # Windows 显示器枚举与物理分辨率
-  integrity.py              # 检测 Windows 低权限进程，给出正常启动提示
+  display.py                # Windows / Linux 显示器枚举与物理分辨率
+  integrity.py              # 检测 Windows 低权限进程
   unsplash.py               # Unsplash API、搜索、尺寸过滤、URL 构造
-  wallpaper.py              # 下载、实际尺寸校验、裁切、SPI 设置壁纸
+  wallpaper.py              # 下载、实际尺寸校验、裁切、跨平台设置壁纸
+  linux_wallpaper.py        # Linux 桌面（GNOME/KDE/XFCE/Sway 等）壁纸后端
   scheduler.py              # 每小时/天/周/月的日期计算与展示
   main_window.py            # 主界面与交互、后台任务
   tray.py                   # 托盘菜单
   widgets.py                # 预览卡片、开关、分段选择、Toast
-  theme.py                  # 深色主题 QSS
+  theme.py                  # 深色 / 浅色主题 QSS
   single_instance.py        # 单实例
-  autostart.py              # HKCU Run 开机启动
+  autostart.py              # Windows Run / Linux XDG 开机启动
   workers.py                # QThreadPool 后台任务
 assets/                     # 图标与箭头 SVG
-tests/                      # 配置、调度、API、图片处理单元测试
+build-linux.sh              # Linux PyInstaller 构建脚本
+packaging/                  # Linux nFPM 配置、桌面入口和维护脚本
+tests/                      # 配置、调度、API、图片处理、Linux 后端测试
 tools/
   make_icon.py              # 生成 icon.png / icon.ico
   ui_smoke.py               # 假 API 的端到端 UI 冒烟测试
@@ -167,14 +244,29 @@ tools/
 
 Windows 可能把它收进了任务栏右下角的「显示隐藏的图标」区域，拖出来即可。
 
+Linux 下托盘依赖桌面提供的 StatusNotifier / AppIndicator 支持；GNOME 默认不显示传统托盘图标，需要安装 AppIndicator 扩展。没有托盘时，关闭窗口会直接退出，避免应用隐藏在后台无法重新打开。
+
+### Linux 下无法更换壁纸
+
+先确认当前桌面和对应工具是否可用：
+
+```bash
+echo "$XDG_CURRENT_DESKTOP"
+command -v gsettings xfconf-query swaymsg hyprctl feh
+```
+
+GNOME/Cinnamon/MATE 使用 `gsettings`；KDE 使用 `plasma-apply-wallpaperimage` 或 `qdbus`；XFCE 使用 `xfconf-query`；Sway 使用 `swaymsg`；Hyprland 需要 `hyprpaper` 正在运行。Wayland 下请从正常的桌面会话启动应用，不要从没有会话环境变量的终端或 SSH 会话启动。详细错误会写入 `lumina.log`。
+
 ### Unsplash 返回 403 / 429
 
 如果错误提示已达到请求限额，等待配额恢复再试。持续收到 403 时，请在 Unsplash 开发者后台检查应用和 Access Key 的状态。
 
 ## 已知边界
 
-- 目前只支持 Windows 桌面壁纸；没有实现 macOS/Linux。
-- 只按**主显示器**分辨率取图，然后由 Windows 应用到所有显示器。没有实现「每块屏幕不同壁纸」。
+- 支持 Windows 10/11 和 Linux（X11 / Wayland）；暂未实现 macOS。
+- 只按**主显示器**分辨率取图，然后由系统或桌面环境应用到显示器。没有实现「每块屏幕不同壁纸」。
+- Linux 壁纸设置依赖桌面环境提供的工具，较小众的桌面可能没有自动适配；此时可以安装 `feh` 等 X11 工具作为备选。
+- Linux 的原生标题栏颜色由桌面主题控制，应用内切换深色 / 浅色主要影响窗口内容。
 - 暂无内置图片编辑或独立的幻灯片播放器。
 - 目前不支持 OAuth 登录、Like/收藏等需要用户授权的接口，只使用 Access Key 就能调用的公共接口。
 - 自动更换依赖应用进程存活（可缩到托盘）。电脑关机/休眠期间不会换；唤醒或下次启动后会补上到期的更换。

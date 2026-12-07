@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Lumina Wallpaper
+Name[zh_CN]=流光壁纸
+Comment=Unsplash desktop wallpaper client
+Comment[zh_CN]=Unsplash 桌面壁纸客户端
+Exec=/opt/lumina-wallpaper/LuminaWallpaper
+Icon=lumina-wallpaper
+Terminal=false
+Categories=Graphics;Utility;
+StartupNotify=false
+StartupWMClass=LuminaWallpaper

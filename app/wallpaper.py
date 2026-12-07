@@ -1,4 +1,4 @@
-"""图片落盘、尺寸校验与 Windows 桌面壁纸设置。"""
+"""图片落盘、尺寸校验与 Windows / Linux 桌面壁纸设置。"""
 
 from __future__ import annotations
 
@@ -55,7 +55,7 @@ def prepare_wallpaper(
         raise WallpaperError(
             f"无法创建壁纸缓存目录：{target_dir}\n"
             "请检查目录写入权限；如果应用是从受限环境启动的，"
-            "请关闭后从文件资源管理器双击 exe 重新启动。"
+            "请关闭后从正常的桌面会话重新启动。"
         ) from exc
 
     url = render_url(photo, width, height)
@@ -197,11 +197,22 @@ def apply_history_wallpaper(
 
 
 def apply_wallpaper(path: Path) -> None:
-    if sys.platform != "win32":
-        raise WallpaperError("当前系统不是 Windows，无法设置桌面壁纸。")
     resolved = Path(path).resolve()
     if not resolved.is_file():
         raise WallpaperError("壁纸文件不存在。")
+
+    if sys.platform.startswith("linux"):
+        from .linux_wallpaper import LinuxWallpaperError
+        from .linux_wallpaper import set_wallpaper as set_linux_wallpaper
+
+        try:
+            set_linux_wallpaper(resolved)
+        except LinuxWallpaperError as exc:
+            raise WallpaperError(str(exc)) from exc
+        return
+
+    if sys.platform != "win32":
+        raise WallpaperError("当前系统暂不支持直接设置桌面壁纸，请使用 Windows 或 Linux。")
 
     SPI_SETDESKWALLPAPER = 0x0014
     SPIF_UPDATEINIFILE = 0x01
@@ -273,10 +284,13 @@ def current_wallpaper_path() -> Path | None:
 def open_in_explorer(path: Path) -> None:
     if sys.platform == "win32":
         os.startfile(str(path))  # type: ignore[attr-defined]
-    else:
-        import subprocess
+        return
+    import subprocess
 
+    try:
         subprocess.Popen(["xdg-open", str(path)])
+    except OSError as exc:
+        LOGGER.warning("无法用 xdg-open 打开目录：%s", exc)
 
 
 def human_bytes(num_bytes: int) -> str:

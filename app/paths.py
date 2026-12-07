@@ -1,7 +1,8 @@
 """应用使用的文件路径。
 
 配置和缓存放在用户目录，而不是程序目录，避免升级 / 只读安装目录带来的问题。
-可用 LUMINA_HOME 环境变量覆盖（测试和便携模式会用到）。
+Windows 使用 %LOCALAPPDATA%，Linux 使用 XDG_DATA_HOME（默认 ~/.local/share），
+也可用 LUMINA_HOME 环境变量覆盖（测试和便携模式会用到）。
 """
 
 from __future__ import annotations
@@ -17,6 +18,14 @@ def _base_dir() -> Path:
     override = os.environ.get("LUMINA_HOME")
     if override:
         return Path(override).expanduser()
+    if sys.platform.startswith("linux"):
+        data_home = os.environ.get("XDG_DATA_HOME")
+        base = (
+            Path(data_home).expanduser()
+            if data_home
+            else Path.home() / ".local" / "share"
+        )
+        return base / APP_DIR_NAME
     local = os.environ.get("LOCALAPPDATA")
     if local:
         return Path(local) / APP_DIR_NAME

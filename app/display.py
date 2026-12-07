@@ -1,16 +1,18 @@
-"""Windows 显示器与分辨率探测。
+"""显示器与分辨率探测（Windows / Linux）。
 
-必须在创建 QApplication 之前调用 ``enable_dpi_awareness()``。否则在 125% / 150%
-缩放的屏幕上，Windows 会把 3840×2160 的 4K 屏报告成 3072×1728 之类的逻辑尺寸，
-我们就可能下到不够清晰的壁纸。
+Windows 必须在创建 QApplication 之前调用 ``enable_dpi_awareness()``，否则在
+125% / 150% 缩放的屏幕上，系统会把 3840×2160 的 4K 屏报告成 3072×1728 之类的
+逻辑尺寸。Linux 下由 Qt 自己处理缩放，再乘以 devicePixelRatio 得到物理像素。
 """
 
 from __future__ import annotations
 
-import ctypes
 import sys
-from ctypes import wintypes
 from dataclasses import dataclass
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
 
 __all__ = [
     "Monitor",
@@ -42,7 +44,7 @@ _dpi_awareness_set = False
 
 
 def enable_dpi_awareness() -> None:
-    """让进程获得真实物理像素坐标（Per-Monitor V2，失败时逐级降级）。"""
+    """Windows 下让进程获得真实物理像素坐标；Linux 下无需处理。"""
     global _dpi_awareness_set
     if _dpi_awareness_set or sys.platform != "win32":
         return
@@ -66,23 +68,24 @@ def enable_dpi_awareness() -> None:
         pass
 
 
-class _RECT(ctypes.Structure):
-    _fields_ = [
-        ("left", wintypes.LONG),
-        ("top", wintypes.LONG),
-        ("right", wintypes.LONG),
-        ("bottom", wintypes.LONG),
-    ]
+if sys.platform == "win32":
 
+    class _RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", wintypes.LONG),
+            ("top", wintypes.LONG),
+            ("right", wintypes.LONG),
+            ("bottom", wintypes.LONG),
+        ]
 
-class _MONITORINFOEXW(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD),
-        ("rcMonitor", _RECT),
-        ("rcWork", _RECT),
-        ("dwFlags", wintypes.DWORD),
-        ("szDevice", wintypes.WCHAR * 32),
-    ]
+    class _MONITORINFOEXW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("rcMonitor", _RECT),
+            ("rcWork", _RECT),
+            ("dwFlags", wintypes.DWORD),
+            ("szDevice", wintypes.WCHAR * 32),
+        ]
 
 
 def _fallback_monitor() -> Monitor:
@@ -98,10 +101,55 @@ def _fallback_monitor() -> Monitor:
     return Monitor("display", 0, 0, 1920, 1080, True, "显示器")
 
 
-def list_monitors() -> list[Monitor]:
-    if sys.platform != "win32":
-        return [_fallback_monitor()]
+def _qt_monitors() -> list[Monitor]:
+    """Linux/Unix 下通过 Qt 获取屏幕物理像素。"""
+    try:
+        from PySide6.QtGui import QGuiApplication
+    except Exception:
+        return []
 
+    app = QGuiApplication.instance()
+    if app is None:
+        return []
+
+    try:
+        screens = list(app.screens())
+        primary_screen = app.primaryScreen()
+    except Exception:
+        return []
+
+    monitors: list[Monitor] = []
+    for screen in screens:
+        try:
+            geometry = screen.geometry()
+            # QScreen 的几何尺寸是设备无关像素；Linux 高 DPI 下需要乘回缩放比。
+            ratio = max(1.0, float(screen.devicePixelRatio()))
+            width = max(1, int(round(geometry.width() * ratio)))
+            height = max(1, int(round(geometry.height() * ratio)))
+            x = int(round(geometry.x() * ratio))
+            y = int(round(geometry.y() * ratio))
+            name = str(screen.name() or screen.model() or "显示器")
+        except Exception:
+            continue
+        monitors.append(
+            Monitor(
+                device=name,
+                x=x,
+                y=y,
+                width=width,
+                height=height,
+                primary=screen == primary_screen,
+                name=name,
+            )
+        )
+
+    if not monitors:
+        return []
+    monitors.sort(key=lambda m: (not m.primary, m.x, m.y))
+    return monitors
+
+
+def _windows_monitors() -> list[Monitor]:
     monitors: list[Monitor] = []
     user32 = ctypes.windll.user32
     try:
@@ -149,11 +197,19 @@ def list_monitors() -> list[Monitor]:
     return monitors
 
 
+def list_monitors() -> list[Monitor]:
+    if sys.platform == "win32":
+        return _windows_monitors()
+    monitors = _qt_monitors()
+    return monitors or [_fallback_monitor()]
+
+
 def primary_monitor() -> Monitor:
-    for monitor in list_monitors():
+    monitors = list_monitors()
+    for monitor in monitors:
         if monitor.primary:
             return monitor
-    return list_monitors()[0]
+    return monitors[0]
 
 
 def virtual_desktop() -> tuple[int, int, int, int]:

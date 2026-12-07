@@ -5,6 +5,8 @@ from __future__ import annotations
 import ctypes
 import html
 import logging
+import platform
+import sys
 from pathlib import Path
 from typing import Any, Callable
 
@@ -277,7 +279,7 @@ class MainWindow(QMainWindow):
         card_layout.addWidget(self._sidebar_next)
         layout.addWidget(status_card)
 
-        version = QLabel(f"v{__version__}  ·  Windows")
+        version = QLabel(f"v{__version__}  ·  {platform.system()}")
         version.setObjectName("Hint")
         version.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(version)
@@ -623,7 +625,7 @@ class MainWindow(QMainWindow):
         # --- 外观
         card, card_layout = self._new_card()
         card_layout.addWidget(self._section_title("外观"))
-        card_layout.addWidget(_hint("选择深色或浅色，也可以跟随 Windows 系统自动切换。"))
+        card_layout.addWidget(_hint("选择深色或浅色，也可以跟随系统自动切换。"))
         self._theme_segment = SegmentedControl(
             [("dark", "深色"), ("light", "浅色"), ("system", "跟随系统")]
         )
@@ -891,7 +893,7 @@ class MainWindow(QMainWindow):
         self._theme_segment.set_value(self.settings.appearance_mode)
         resolved = "深色" if self._resolved_appearance == "dark" else "浅色"
         if self.settings.appearance_mode == "system":
-            self._theme_note.setText(f"当前跟随 Windows 系统设置：{resolved}。")
+            self._theme_note.setText(f"当前跟随系统外观：{resolved}。")
         else:
             self._theme_note.setText(f"当前使用{resolved}主题。")
 
@@ -1140,7 +1142,7 @@ class MainWindow(QMainWindow):
             status.setStyleSheet(f"color: {palette.red}; font-size: 13px;")
             return
         if not self._ensure_dirs():
-            status.setText("无法写入应用数据目录，请从文件资源管理器正常启动。")
+            status.setText("无法写入应用数据目录，请从正常的桌面会话启动。")
             status.setStyleSheet(f"color: {palette.red}; font-size: 13px;")
             return
         self._mark_input_error(edit, False)
@@ -1767,7 +1769,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(70, self._apply_dark_titlebar)
 
     def _apply_dark_titlebar(self) -> None:
-        if not self.isVisible():
+        if sys.platform != "win32" or not self.isVisible():
             return
         palette = theme.current()
         try:
@@ -1809,7 +1811,7 @@ class MainWindow(QMainWindow):
         except OSError:
             LOGGER.exception("创建应用数据目录失败")
             self._toast.show_message(
-                "无法写入应用数据目录。请关闭应用，在文件资源管理器中双击 exe 重新启动。",
+                "无法写入应用数据目录。请关闭应用后从正常的桌面会话重新启动。",
                 "error",
                 7000,
             )

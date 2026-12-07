@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import ctypes
 import sys
-from ctypes import wintypes
+
+if sys.platform == "win32":
+    from ctypes import wintypes
 
 TOKEN_QUERY = 0x0008
 TOKEN_INTEGRITY_LEVEL = 25
