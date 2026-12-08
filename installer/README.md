@@ -13,23 +13,24 @@
 
 ### 发布新版本
 
-1. 创建一个标签（例如 `v1.1.0`）并推送到 GitHub。
-2. 基于该标签在 GitHub 上发布 Release。
-3. `release: published` 事件会自动触发工作流：运行测试、构建 PyInstaller 目录、编译 Inno Setup 安装包，并上传：
+1. 同步修改 `app/__init__.py`、`assets/version_info.txt` 和本目录 `LuminaWallpaper.iss` 的默认版本。
+2. 创建一个新标签（例如 `V1.1.0`）并推送到 GitHub。
+3. 基于该标签在 GitHub 上发布 Release。
+4. `release: published` 事件会自动触发工作流：从该标签运行测试、构建 PyInstaller 目录、编译 Inno Setup 安装包，并上传：
    - `LuminaWallpaper-Setup-1.1.0.exe`
    - `LuminaWallpaper-1.1.0-portable.zip`
    - `SHA256SUMS.txt`
 
-### 补传已有 Release（例如 v1.0.0）
+工作流会校验 `app/__init__.py` 的版本必须等于 Release 标签版本；不会从 `master` 构建。
 
-旧的 Release 发布时工作流还不存在，需要手动触发一次：
+### 手动重跑 / 替换损坏的构建
 
 1. 打开仓库的 **Actions → Build Windows release**。
 2. 点击 **Run workflow**。
-3. `tag` 填 `v1.0.0`，`source_ref` 填 `master`。
-4. 运行完成后，资产会自动附加到 `v1.0.0` Release。
+3. `tag` 填写**精确的现有标签**（例如 `V1.1.0`），不是分支名。
+4. 只有确认要替换已存在的同名资产时，才勾选 `overwrite_assets`；默认会拒绝覆盖。
 
-> `source_ref` 是本次编译使用的源码 ref。补传旧版本时，如果旧标签本身不包含本工作流，使用 `master`；发布新版本时不需要手动运行。
+> 旧标签 `V1.0.0` 的源码归档应保持不变；修复和新功能使用新版本、新标签发布。
 
 ## 本地构建安装包
 
@@ -37,13 +38,13 @@
 # 1. 构建 PyInstaller 目录：dist\LuminaWallpaper\
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 2. 安装 Inno Setup 6 后执行：
+# 2. 安装 Inno Setup 6 后执行（版本需与 app/__init__.py 一致）：
 & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
-  "/DMyAppVersion=1.0.0" `
+  "/DMyAppVersion=1.1.0" `
   "installer\LuminaWallpaper.iss"
 
 # 3. 产物
-# dist\installer\LuminaWallpaper-Setup-1.0.0.exe
+# dist\installer\LuminaWallpaper-Setup-1.1.0.exe
 ```
 
 安装包未做代码签名，Windows SmartScreen 可能显示「未知发布者」。如果以后配置了代码签名证书，可以在 Inno Setup 的 `[Setup]` 段增加 `SignTool`，并在工作流中导入证书。

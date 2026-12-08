@@ -85,7 +85,8 @@ def prepare_wallpaper(
     )
 
     photo_id = re.sub(r"[^A-Za-z0-9_-]", "", str(photo.get("id", "photo")))[:24] or "photo"
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    # 微秒级时间戳避免同一秒内重试时覆盖已有壁纸；失败清理才不会误删旧文件。
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     filename = f"lumina-{stamp}-{photo_id}-{width}x{height}.jpg"
     final_path = target_dir / filename
     temp_path = target_dir / f".{filename}.tmp"
@@ -107,14 +108,24 @@ def prepare_wallpaper(
         raise WallpaperError("壁纸文件写入失败，请检查磁盘空间。") from exc
 
     summary = photo_summary(photo)
+
+    # 只有确认图片已成功写入，才上报并更换桌面。任何一步失败都必须回收
+    # 本次新生成的图片，否则反复失败会把缓存撑到超出上限。旧的当前壁纸和
+    # 收藏位于其他文件/目录，不会被这次清理触碰。
+    try:
+        client.trigger_download(photo)
+        apply_wallpaper(final_path)
+    except Exception:
+        try:
+            remove_cached_wallpaper(final_path)
+        except OSError:
+            LOGGER.debug("清理失败壁纸文件时出错：%s", final_path, exc_info=True)
+        raise
+
     try:
         save_photo_info(final_path, summary)
     except OSError:
         LOGGER.debug("无法保存壁纸信息：%s", final_path, exc_info=True)
-
-    # 只有确认图片已成功写入，才上报并更换桌面。
-    client.trigger_download(photo)
-    apply_wallpaper(final_path)
 
     metadata = {
         "file": str(final_path),

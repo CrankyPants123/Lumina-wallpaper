@@ -196,7 +196,19 @@ GitHub Actions 会在发布 Release 时自动构建：
 - `.github/workflows/release.yml`：Windows 安装包、便携 zip 和校验文件
 - `.github/workflows/linux-packages.yml`：x86_64 / aarch64 的 `.deb` 和 `.rpm`
 
+当前源码版本为 `1.1.0`；发布标签请使用 `V1.1.0`，不要修改旧的 `V1.0.0` 标签。
+
 Linux 包使用 nFPM 构建，也支持在 Actions 页面手动触发；需要先创建对应的 Release。包内包含桌面入口、hicolor 图标、`/opt` 下的完整 onedir 应用及 `/usr/bin/lumina-wallpaper` 软链接。
+
+### 发布流程
+
+1. 修改 `app/__init__.py`、`assets/version_info.txt` 和安装包默认版本，确保三者一致。
+2. 提交代码，创建并推送新标签（例如 `V1.1.0`），然后基于该标签发布 Release。
+3. 两个发布工作流都从该标签构建，并校验 `app/__init__.py` 的版本等于标签版本。
+4. 默认不会覆盖 Release 中已存在的资产；只有显式勾选 `overwrite_assets` 才会覆盖。
+5. 发布说明使用 [CHANGELOG.md](CHANGELOG.md) 对应版本的条目。
+
+不要移动或删除旧标签（例如 `V1.0.0`）；旧版本源码归档应保持不变，新版本使用新标签发布。
 
 ### 目录结构
 
@@ -220,6 +232,7 @@ app/
 assets/                     # 图标与箭头 SVG
 build-linux.sh              # Linux PyInstaller 构建脚本
 packaging/                  # Linux nFPM 配置、桌面入口和维护脚本
+CHANGELOG.md                # 版本与发布说明
 tests/                      # 配置、调度、API、图片处理、Linux 后端测试
 tools/
   make_icon.py              # 生成 icon.png / icon.ico

@@ -1,9 +1,9 @@
 ; Lumina Wallpaper per-user Windows installer.
 ; Build after PyInstaller:
-;   ISCC.exe /DMyAppVersion=1.0.0 installer\LuminaWallpaper.iss
+;   ISCC.exe /DMyAppVersion=1.1.0 installer\LuminaWallpaper.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.1.0"
 #endif
 
 #define MyAppName "Lumina Wallpaper"

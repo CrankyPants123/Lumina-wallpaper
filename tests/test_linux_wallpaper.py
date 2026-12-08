@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,14 @@ def _clear_desktop(monkeypatch) -> None:
         "DISPLAY",
     ):
         monkeypatch.delenv(key, raising=False)
+
+
+def test_run_preserves_stdout_on_success():
+    ok, output = lw._run(
+        [sys.executable, "-c", "print('captured-output')"]
+    )
+    assert ok is True
+    assert output.strip() == "captured-output"
 
 
 def test_desktop_key():

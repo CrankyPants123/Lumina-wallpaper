@@ -29,7 +29,11 @@ def _which(name: str) -> str | None:
 
 
 def _run(command: Sequence[str], timeout: float = _COMMAND_TIMEOUT) -> tuple[bool, str]:
-    """执行一个命令；返回成功与否和简短的错误描述。"""
+    """执行命令并返回成功状态。
+
+    成功时第二个返回值是命令的 stdout，失败时是简短的错误描述。调用方需要
+    读取列表结果（例如 ``xfconf-query -l``）时不能把成功输出丢掉。
+    """
     try:
         result = subprocess.run(
             list(command),
@@ -45,7 +49,7 @@ def _run(command: Sequence[str], timeout: float = _COMMAND_TIMEOUT) -> tuple[boo
     except OSError as exc:
         return False, f"{command[0]} 无法执行：{exc}"
     if result.returncode == 0:
-        return True, ""
+        return True, result.stdout.strip()
     detail = (result.stderr or result.stdout or "").strip().replace("\n", " ")
     if len(detail) > 240:
         detail = detail[:237] + "..."

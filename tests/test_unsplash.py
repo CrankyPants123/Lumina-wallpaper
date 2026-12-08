@@ -4,6 +4,7 @@ import pytest
 
 from app.unsplash import (
     AuthError,
+    NetworkError,
     NoSuitablePhoto,
     UnsplashClient,
     UnsplashError,
@@ -165,6 +166,113 @@ def test_api_search_filters_by_resolution():
     results, pages = client.search("nature", 3840, 2160)
     assert [p["id"] for p in results] == ["big"]
     assert pages == 2
+
+
+def test_find_photo_starts_changed_query_at_page_one(monkeypatch):
+    client = UnsplashClient("key")
+    calls = []
+
+    def fake_search(query, width, height, page=1, per_page=30):
+        calls.append((query, page))
+        if query == "A":
+            return [], 3
+        if query == "B" and page == 1:
+            return [PHOTO], 1
+        return [], 1
+
+    monkeypatch.setattr(client, "search", fake_search)
+
+    class FakeRng:
+        def __init__(self):
+            self.picks = 0
+
+        def choice(self, values):
+            if values and isinstance(values[0], tuple):
+                self.picks += 1
+                return ("A", "风格 A") if self.picks == 1 else ("B", "风格 B")
+            return values[0]
+
+    candidate = client.find_photo([("A", "风格 A"), ("B", "风格 B")], 3840, 2160, rng=FakeRng())
+    assert candidate.query == "B"
+    assert calls == [("A", 1), ("A", 2), ("B", 1)]
+    assert not any(query == "B" and page == 2 for query, page in calls)
+
+
+def test_find_photo_does_not_request_missing_next_page(monkeypatch):
+    client = UnsplashClient("key")
+    calls = []
+    small = dict(PHOTO, width=1200, height=800)
+
+    def fake_search(query, width, height, page=1, per_page=30):
+        calls.append((query, page))
+        return [small], 1
+
+    monkeypatch.setattr(client, "search", fake_search)
+    with pytest.raises(NoSuitablePhoto):
+        client.find_photo([("nature", "自然")], 3840, 2160)
+    assert calls == [("nature", 1), ("nature", 1)]
+
+
+class FakeImageResponse:
+    status_code = 200
+    headers = {"Content-Length": "4"}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def iter_content(self, size):
+        yield b"test"
+
+
+class RecordingSession:
+    def __init__(self):
+        self.headers = {}
+        self.calls = []
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        return FakeImageResponse()
+
+    def close(self):
+        pass
+
+
+def test_image_session_has_no_authorization_and_download_keeps_it_out():
+    client = UnsplashClient("secret-key")
+    client.image_session = RecordingSession()
+    assert client.image_session.headers == {}
+    data = client.download_bytes("https://images.unsplash.com/photo-1")
+    assert data == b"test"
+    assert "Authorization" not in client.image_session.calls[0][1]["headers"]
+    assert client.session.headers["Authorization"] == "Client-ID secret-key"
+    client.close()
+
+
+def test_image_download_rejects_untrusted_host_without_request():
+    client = UnsplashClient("secret-key")
+    client.image_session = RecordingSession()
+    with pytest.raises(NetworkError):
+        client.download_bytes("https://example.com/photo.jpg")
+    assert client.image_session.calls == []
+
+
+def test_trigger_download_does_not_send_key_to_third_party(monkeypatch):
+    client = UnsplashClient("secret-key")
+    calls = []
+
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        return FakeResponse(200)
+
+    monkeypatch.setattr(client.session, "get", fake_get)
+    result = client.trigger_download(
+        {"links": {"download_location": "https://example.com/track"}}
+    )
+    assert result is False
+    assert calls == []
 
 
 def test_find_photo_propagates_api_errors(monkeypatch):

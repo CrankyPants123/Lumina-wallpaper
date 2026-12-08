@@ -6,15 +6,15 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to upload assets to"
+        description: "Existing release tag to build and upload (for example V1.1.0)"
         required: true
-        default: "v1.0.0"
+        default: "V1.1.0"
         type: string
-      source_ref:
-        description: "Git ref to build from (branch or tag)"
-        required: true
-        default: "master"
-        type: string
+      overwrite_assets:
+        description: "Overwrite existing release assets (only for replacing a broken build)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -52,6 +52,7 @@ jobs:
       RPM_ARCH: ${{ matrix.rpm_arch }}
       NFPM_ASSET_ARCH: ${{ matrix.nfpm_asset_arch }}
       MATRIX_LABEL: ${{ matrix.label }}
+      OVERWRITE_ASSETS: ${{ inputs.overwrite_assets == true && 'true' || 'false' }}
 
     steps:
       - name: Validate release tag
@@ -74,7 +75,8 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.source_ref }}
+          # 手动触发也只从 Release 对应的标签构建，禁止 master 覆盖发布源码。
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
           fetch-depth: 1
 
       - name: Resolve existing release tag
@@ -127,6 +129,21 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
+
+      - name: Verify app version matches release tag
+        shell: bash
+        run: |
+          app_version="$(python -c 'from app import __version__; print(__version__)')"
+          if [ "$app_version" != "$PACKAGE_VERSION" ]; then
+            echo "Version mismatch: tag is $PACKAGE_VERSION but app/__init__.py is $app_version." >&2
+            echo "Bump the app version and tag together." >&2
+            exit 1
+          fi
+          if ! grep -q "^## ${PACKAGE_VERSION}" CHANGELOG.md; then
+            echo "CHANGELOG.md has no release notes section for $PACKAGE_VERSION." >&2
+            exit 1
+          fi
+          echo "App version $app_version and changelog match tag $TARGET_TAG."
 
       - name: Run tests
         shell: bash
@@ -226,11 +243,35 @@ jobs:
             exit 1
           fi
           gh release view "$tag" --json tagName >/dev/null
-          gh release upload "$tag" \
-            dist/packages/*.deb \
-            dist/packages/*.rpm \
-            "dist/packages/SHA256SUMS-linux-${MATRIX_LABEL}.txt" \
-            --clobber
+          deb="$(find dist/packages -maxdepth 1 -name '*.deb' -print -quit)"
+          rpm_file="$(find dist/packages -maxdepth 1 -name '*.rpm' -print -quit)"
+          sums="dist/packages/SHA256SUMS-linux-${MATRIX_LABEL}.txt"
+          test -n "$deb"
+          test -n "$rpm_file"
+          test -f "$sums"
+
+          mapfile -t existing < <(gh release view "$tag" --json assets --jq '.assets[].name')
+          targets=("$(basename "$deb")" "$(basename "$rpm_file")" "$(basename "$sums")")
+          conflicts=()
+          for target in "${targets[@]}"; do
+            for asset in "${existing[@]}"; do
+              if [ "$target" = "$asset" ]; then
+                conflicts+=("$asset")
+                break
+              fi
+            done
+          done
+          if [ "${#conflicts[@]}" -gt 0 ] && [ "$OVERWRITE_ASSETS" != "true" ]; then
+            echo "Release '$tag' already has: ${conflicts[*]}. Refusing to overwrite." >&2
+            echo "Re-run with overwrite_assets=true only if this build is known good." >&2
+            exit 1
+          fi
+
+          upload_args=("$tag" "$deb" "$rpm_file" "$sums")
+          if [ "$OVERWRITE_ASSETS" = "true" ]; then
+            upload_args+=(--clobber)
+          fi
+          gh release upload "${upload_args[@]}"
 
       - name: Write job summary
         shell: bash

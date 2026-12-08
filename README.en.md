@@ -156,6 +156,16 @@ GitHub Actions builds release assets automatically:
 
 The Linux packages use nFPM and can also be built from the Actions page after creating the matching release. They include a desktop entry, hicolor icons, the full onedir app under `/opt`, and a `/usr/bin/lumina-wallpaper` symlink.
 
+### Release process
+
+1. Update `app/__init__.py`, `assets/version_info.txt`, and the installer default version together.
+2. Commit the changes, create and push a new tag (for example `V1.1.0`), then publish a release from that tag.
+3. Both release workflows build from that tag and verify that `app/__init__.py` matches the tag version.
+4. Existing release assets are not overwritten by default; only an explicit `overwrite_assets` run may replace them.
+5. Copy the matching entry from [CHANGELOG.md](CHANGELOG.md) into the release notes.
+
+Do not move or delete old tags such as `V1.0.0`; old source archives must remain unchanged, and each new version gets a new tag.
+
 | Path | Purpose |
 | --- | --- |
 | `main.py` | Application entry point, DPI setup, and tray integration |
@@ -164,6 +174,7 @@ The Linux packages use nFPM and can also be built from the Actions page after cr
 | `assets/` | Application icons and interface assets |
 | `build-linux.sh` | Linux PyInstaller build script |
 | `packaging/` | nFPM package config and Linux desktop integration |
+| `CHANGELOG.md` | Release notes by version |
 | `tests/` | Unit tests |
 | `tools/` | Icon generation and UI smoke test |
 

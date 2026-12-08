@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import sys
+import tempfile
+from pathlib import Path
 from time import monotonic, sleep
 
 from PySide6.QtCore import QObject, Signal
@@ -22,6 +25,8 @@ if sys.platform == "win32":
     _kernel32.CreateMutexExW.restype = wintypes.HANDLE
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     _kernel32.CloseHandle.restype = wintypes.BOOL
+elif sys.platform.startswith("linux"):
+    import fcntl
 
 _SYNCHRONIZE = 0x00100000
 _ERROR_ALREADY_EXISTS = 183
@@ -32,8 +37,11 @@ class SingleInstance(QObject):
 
     def __init__(self, name: str, parent: QObject | None = None) -> None:
         super().__init__(parent)
+        # 保持旧 socket 名不变，升级时新进程仍能探测到旧实例；Linux 的
+        # 文件锁路径再按 UID 隔离。
         self.name = name
         self._mutex: int | None = None
+        self._lock_file = None
         self.server = QLocalServer(self)
         self.server.newConnection.connect(self._accept_connections)
 
@@ -41,14 +49,14 @@ class SingleInstance(QObject):
         if self.server.isListening():
             return True
 
-        if sys.platform == "win32" and not self._claim_mutex():
-            # 首个进程可能还在启动，等它把唤醒通道建好。
-            deadline = monotonic() + 1.5
-            while monotonic() < deadline:
-                if self._notify_running():
-                    break
-                sleep(0.05)
-            return False
+        if sys.platform == "win32":
+            if not self._claim_mutex():
+                self._wait_for_running()
+                return False
+        elif sys.platform.startswith("linux"):
+            if not self._claim_file_lock():
+                self._wait_for_running()
+                return False
 
         # 兼容升级前只使用本地套接字的运行中实例。
         if self._notify_running():
@@ -62,6 +70,31 @@ class SingleInstance(QObject):
             self.close()
             raise OSError(error)
         return True
+
+    def _wait_for_running(self) -> None:
+        # 首个进程可能还在启动，等它把唤醒通道建好。
+        deadline = monotonic() + 1.5
+        while monotonic() < deadline:
+            if self._notify_running():
+                break
+            sleep(0.05)
+
+    def _lock_path(self) -> Path:
+        return Path(tempfile.gettempdir()) / f"{self.name}-{os.getuid()}.lock"
+
+    def _claim_file_lock(self) -> bool:
+        """Linux 下用 flock 原子抢占，避免“探测-删 socket-监听”的竞态。"""
+        try:
+            self._lock_file = self._lock_path().open("a+")
+            fcntl.flock(
+                self._lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB
+            )
+            return True
+        except (BlockingIOError, OSError):
+            if self._lock_file is not None:
+                self._lock_file.close()
+                self._lock_file = None
+            return False
 
     def _claim_mutex(self) -> bool:
         # Windows 允许多个 QLocalServer 监听同名管道，互斥体负责原子抢占。
@@ -77,8 +110,15 @@ class SingleInstance(QObject):
         return True
 
     def close(self) -> None:
-        # 先关闭唤醒通道，再释放进程间互斥体。
+        # 先关闭唤醒通道，再释放进程间锁。
         self.server.close()
+        if self._lock_file is not None:
+            try:
+                fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                LOGGER.debug("释放单实例文件锁失败", exc_info=True)
+            self._lock_file.close()
+            self._lock_file = None
         if self._mutex is not None:
             _kernel32.CloseHandle(self._mutex)
             self._mutex = None

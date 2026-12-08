@@ -1,7 +1,7 @@
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 0, 0),
-    prodvers=(1, 0, 0, 0),
+    filevers=(1, 1, 0, 0),
+    prodvers=(1, 1, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'Lumina'),
             StringStruct('FileDescription', '流光壁纸 - Unsplash 桌面壁纸'),
-            StringStruct('FileVersion', '1.0.0'),
+            StringStruct('FileVersion', '1.1.0'),
             StringStruct('InternalName', 'LuminaWallpaper'),
             StringStruct('LegalCopyright', 'Code MIT; photos by Unsplash photographers'),
             StringStruct('OriginalFilename', 'LuminaWallpaper.exe'),
             StringStruct('ProductName', '流光壁纸'),
-            StringStruct('ProductVersion', '1.0.0')
+            StringStruct('ProductVersion', '1.1.0')
           ]
         )
       ]

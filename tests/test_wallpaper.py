@@ -92,6 +92,42 @@ def test_invalid_target(tmp_path):
         prepare_wallpaper(client, PHOTO, 0, 0, directory=tmp_path)
 
 
+def test_failed_apply_only_removes_this_attempt_and_keeps_current(tmp_path, monkeypatch):
+    current = tmp_path / "lumina-current.jpg"
+    Image.new("RGB", (320, 180), (20, 30, 40)).save(current)
+
+    def fail_apply(path):
+        raise WallpaperError("desktop refused")
+
+    monkeypatch.setattr("app.wallpaper.apply_wallpaper", fail_apply)
+    client = FakeClient()
+    for _ in range(3):
+        with pytest.raises(WallpaperError, match="desktop refused"):
+            prepare_wallpaper(client, PHOTO, 640, 360, directory=tmp_path)
+
+    assert current.exists()
+    assert list(tmp_path.glob("lumina-*.jpg")) == [current]
+    assert not list(tmp_path.glob("lumina-*.jpg.json"))
+    assert not list(tmp_path.glob(".lumina-*.tmp"))
+
+
+def test_failed_download_report_only_removes_this_attempt(tmp_path, monkeypatch):
+    current = tmp_path / "lumina-current.jpg"
+    Image.new("RGB", (320, 180), (20, 30, 40)).save(current)
+
+    class FailingClient(FakeClient):
+        def trigger_download(self, photo):
+            raise RuntimeError("network report failed")
+
+    monkeypatch.setattr("app.wallpaper.apply_wallpaper", lambda path: None)
+    with pytest.raises(RuntimeError, match="network report failed"):
+        prepare_wallpaper(FailingClient(), PHOTO, 640, 360, directory=tmp_path)
+
+    assert current.exists()
+    assert list(tmp_path.glob("lumina-*.jpg")) == [current]
+    assert not list(tmp_path.glob("lumina-*.jpg.json"))
+
+
 def test_apply_history_wallpaper_restores_a_favorite_and_keeps_its_dimensions(tmp_path, monkeypatch):
     cache = tmp_path / "wallpapers"
     favorites = tmp_path / "favorites"

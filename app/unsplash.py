@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import logging
+import platform
 import random
 from dataclasses import dataclass
 from typing import Any, Iterable
@@ -23,10 +24,24 @@ from . import __version__
 LOGGER = logging.getLogger(__name__)
 
 API_ROOT = "https://api.unsplash.com"
-USER_AGENT = f"LuminaWallpaper/{__version__} (Windows)"
+API_HOST = "api.unsplash.com"
+IMAGE_HOST = "images.unsplash.com"
+USER_AGENT = f"LuminaWallpaper/{__version__} ({platform.system() or 'Unknown'})"
 TIMEOUT = (12, 40)
 MAX_PHOTO_BYTES = 40 * 1024 * 1024
 MAX_PREVIEW_BYTES = 12 * 1024 * 1024
+
+
+def _is_https_host(url: str, expected_host: str) -> bool:
+    """只接受 HTTPS 且 host 完全匹配的 URL。"""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return (
+        parts.scheme.lower() == "https"
+        and (parts.hostname or "").lower() == expected_host
+    )
 
 
 class UnsplashError(Exception):
@@ -94,6 +109,8 @@ def render_url(photo: dict[str, Any], width: int, height: int) -> str:
     raw = (photo.get("urls") or {}).get("raw") or ""
     if not raw:
         raise NoSuitablePhoto("这张图片没有可用的原图地址，请换一张试试。")
+    if not _is_https_host(raw, IMAGE_HOST):
+        raise NoSuitablePhoto("这张图片的地址不是受信任的 Unsplash 图片域名，已跳过。")
     parts = urlsplit(raw)
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
     query.update(
@@ -150,9 +167,16 @@ class UnsplashClient:
                 "User-Agent": USER_AGENT,
             }
         )
+        # 图片 CDN 与 API 分开使用 Session：绝不能把 API 的 Authorization
+        # 头带到 images.unsplash.com（或任何第三方图片地址）。
+        self.image_session = requests.Session()
+        self.image_session.headers.update(
+            {"User-Agent": USER_AGENT, "Accept": "image/*,*/*;q=0.8"}
+        )
 
     def close(self) -> None:
         self.session.close()
+        self.image_session.close()
 
     # ------------------------------------------------------------------ API
     def _api_get(self, path: str, params: dict[str, Any] | None = None) -> Any:
@@ -256,15 +280,11 @@ class UnsplashClient:
         if not pool:
             pool = [("wallpaper", "随机")]
         chooser = rng or random
-        total_pages = 0
-        for attempt in range(2):
+        for _attempt in range(2):
             query, label = chooser.choice(pool)
-            if attempt == 0:
-                page = 1
-            else:
-                page = chooser.randint(2, max(2, min(total_pages, 5)))
-            # 鉴权、限流、网络错误必须原样上抛，不能伪装成“没有找到合适的图”。
-            suitable, total_pages = self.search(query, width, height, page=page)
+            # 每个关键词都从第 1 页开始，不能沿用上一个关键词的分页状态。
+            # 同一个关键词只有确实存在第 2 页时才继续翻页。
+            suitable, total_pages = self.search(query, width, height, page=1)
             suitable = [
                 p
                 for p in suitable
@@ -272,12 +292,18 @@ class UnsplashClient:
                 and not p.get("premium")
                 and not p.get("plus")
             ]
+            if not suitable and total_pages > 1:
+                suitable, _ = self.search(query, width, height, page=2)
+                suitable = [
+                    p
+                    for p in suitable
+                    if self._is_large_enough(p, width, height)
+                    and not p.get("premium")
+                    and not p.get("plus")
+                ]
             if suitable:
                 photo = chooser.choice(suitable)
                 return PhotoCandidate(photo=photo, query=query, style_label=label)
-            # 第一页没找到时，如果还有后续页，再试一次。
-            if total_pages <= 1 and attempt == 0:
-                continue
         raise NoSuitablePhoto(
             f"没有找到尺寸不低于 {width} × {height} 的原图。"
             "可以换一个风格、减少关键词，或把目标分辨率调低一些。"
@@ -292,11 +318,14 @@ class UnsplashClient:
     ) -> bytes:
         if not url:
             raise NetworkError("图片地址为空。")
+        if not _is_https_host(url, IMAGE_HOST):
+            raise NetworkError("图片地址不是受信任的 Unsplash 图片域名，已取消下载。")
         headers = {"User-Agent": USER_AGENT, "Accept": "image/*,*/*;q=0.8"}
         if referer:
             headers["Referer"] = referer
         try:
-            with self.session.get(
+            # 使用不带 Authorization 的 image_session，避免 Key 泄露到 CDN。
+            with self.image_session.get(
                 url, headers=headers, stream=True, timeout=TIMEOUT
             ) as response:
                 if response.status_code >= 400:
@@ -332,7 +361,11 @@ class UnsplashClient:
         location = (photo.get("links") or {}).get("download_location") or ""
         if not location or not self.access_key:
             return False
+        if not _is_https_host(location, API_HOST):
+            LOGGER.warning("拒绝向非 Unsplash API 域名上报下载：%s", location)
+            return False
         try:
+            # 这是 API 请求，使用带 Authorization 的 session。
             response = self.session.get(location, timeout=(8, 20))
             return response.status_code < 400
         except requests.exceptions.RequestException:

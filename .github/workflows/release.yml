@@ -6,15 +6,15 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to upload assets to"
+        description: "Existing release tag to build and upload (for example V1.1.0)"
         required: true
-        default: "v1.0.0"
+        default: "V1.1.0"
         type: string
-      source_ref:
-        description: "Git ref to build from (branch or tag)"
-        required: true
-        default: "master"
-        type: string
+      overwrite_assets:
+        description: "Overwrite existing release assets (only for replacing a broken build)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 30
     env:
       TARGET_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      OVERWRITE_ASSETS: ${{ inputs.overwrite_assets == true && 'true' || 'false' }}
 
     steps:
       - name: Validate release tag
@@ -50,7 +51,8 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.source_ref }}
+          # 手动触发也只从 Release 对应的标签构建，避免 master 与发布源码不一致。
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
           fetch-depth: 1
 
       - name: Resolve existing release tag
@@ -86,6 +88,28 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
+
+      - name: Verify app version matches release tag
+        shell: pwsh
+        run: |
+          $appVersion = (& python -c "from app import __version__; print(__version__)").Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to read app/__init__.py version."
+          }
+          if ($appVersion -ne $env:VERSION) {
+            throw "Version mismatch: tag is $env:VERSION but app/__init__.py is $appVersion. Bump the app version and tag together."
+          }
+          $versionInfo = Get-Content "assets\version_info.txt" -Raw
+          if ($versionInfo -notmatch "FileVersion', '([^']+)'") {
+            throw "Unable to read FileVersion from assets/version_info.txt."
+          }
+          if ($Matches[1] -ne $env:VERSION) {
+            throw "Version mismatch: tag is $env:VERSION but assets/version_info.txt is $($Matches[1])."
+          }
+          if (-not (Select-String -Path "CHANGELOG.md" -Pattern "^## $([regex]::Escape($env:VERSION))" -Quiet)) {
+            throw "CHANGELOG.md has no release notes section for $env:VERSION."
+          }
+          Write-Host "App version $appVersion, Windows version resource, and changelog match tag $env:TARGET_TAG."
 
       - name: Run tests
         shell: pwsh
@@ -193,8 +217,27 @@ jobs:
             Select-Object -First 1
           $portable = Get-Item -LiteralPath "dist\LuminaWallpaper-$env:VERSION-portable.zip"
           $checksums = Get-Item -LiteralPath "dist\SHA256SUMS.txt"
+          $targets = @($installer.Name, $portable.Name, $checksums.Name)
 
-          gh release upload $tag $installer.FullName $portable.FullName $checksums.FullName --clobber
+          $existing = @(gh release view $tag --json assets --jq '.assets[].name')
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to inspect existing release assets."
+          }
+          $conflicts = @($existing | Where-Object { $targets -contains $_ })
+          if ($conflicts.Count -gt 0 -and $env:OVERWRITE_ASSETS -ne "true") {
+            throw "Release '$tag' already has: $($conflicts -join ', '). Refusing to overwrite. Re-run with overwrite_assets=true only if this build is known good."
+          }
+
+          $uploadArgs = @(
+            $tag,
+            $installer.FullName,
+            $portable.FullName,
+            $checksums.FullName
+          )
+          if ($env:OVERWRITE_ASSETS -eq "true") {
+            $uploadArgs += "--clobber"
+          }
+          gh release upload @uploadArgs
           if ($LASTEXITCODE -ne 0) {
             throw "Uploading release assets failed."
           }
