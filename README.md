@@ -4,6 +4,8 @@
 
 一个面向 Windows 和 Linux 的 Unsplash 桌面壁纸客户端。界面参考 macOS 上的 Unsplash Wallpaper：安静、克制，把照片和设置放在同一屏里。使用 Python + PySide6 实现。
 
+> 本项目仅供个人测试与学习使用，不推荐下载者为了使用本项目而注册 Unsplash 开发者账号、创建应用或申请 API Key。 [Unsplash API 指南](https://help.unsplash.com/en/articles/2511245-unsplash-api-guidelines)
+
 ![流光壁纸主界面](docs/ui-onboarding.png)
 
 > 上图是首次启动、尚未填写 Access Key 的状态，分辨率一栏直接读取了本机 4K 主屏的 `3840 × 2160` 物理像素。
@@ -89,18 +91,9 @@ Linux 包在 Ubuntu 24.04 上构建，要求 glibc 2.39 或更新版本（Ubuntu
 
 按[开发与打包](#开发与打包)构建后，在文件资源管理器中双击 `dist\LuminaWallpaper\LuminaWallpaper.exe`。已有便携版压缩包的话，先完整解压。移动或分享程序时请一并复制整个 `LuminaWallpaper` 文件夹。Windows SmartScreen 可能会提示打包程序的发布者未知。
 
-## 填写 Unsplash Access Key
+## 使用已有的 Unsplash Access Key
 
-1. 打开 <https://unsplash.com/developers>，登录后进入 **Your apps → New application**。
-2. 勾选并接受 Unsplash API 使用条款（照片仅用于展示，应用需要遵守 API 指南）。
-3. 创建应用后，复制 **Access Key**。
-4. 回到流光壁纸，把 Key 粘贴到主界面顶部的「连接 Unsplash」输入框，点击「保存并连接」。
-
-验证成功后应用会立刻拉取一张预览，状态变成「已连接」。Key 只保存在本机的配置文件中。
-
-应用内也提供了四步注册引导：点击主界面右上角的「如何获取 Access Key？」或设置页的「注册 / 获取 Access Key」，会打开带官方链接的说明窗口。
-
-> Unsplash 的 Demo 应用默认限制为 **每小时 50 次 API 请求**。达到上限后，等待配额恢复再试。详见 [Unsplash API 请求限额](https://unsplash.com/documentation#rate-limiting)。
+如果你已经持有适用于个人测试的 Access Key，可以在应用的「连接 Unsplash」输入框中填入现有 Key。应用会在本机保存配置。历史记录和收藏可继续浏览本机已有图片。
 
 ## 使用说明
 
@@ -287,5 +280,5 @@ GNOME/Cinnamon/MATE 使用 `gsettings`；KDE 使用 `plasma-apply-wallpaperimage
 ## 版权
 
 - 本项目代码使用 MIT License（见 [LICENSE](LICENSE)）。
-- 所有照片版权归 Unsplash 摄影师所有，使用受 [Unsplash License](https://unsplash.com/license) 与 [API 使用条款](https://unsplash.com/developers) 约束。
+- 所有照片版权归 Unsplash 摄影师所有，使用受 [Unsplash License](https://unsplash.com/license) 与 [API 使用条款](https://help.unsplash.com/en/articles/2511245-unsplash-api-guidelines) 约束。
 - 这是一个非官方项目，与 Unsplash 没有隶属关系。

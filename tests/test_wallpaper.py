@@ -5,8 +5,26 @@ from PIL import Image
 
 from app.history import list_history, remove_cached_wallpaper, set_favorite
 from app.unsplash import NoSuitablePhoto
-from app.wallpaper import WallpaperError, apply_history_wallpaper, prepare_wallpaper
+from app.wallpaper import (
+    WallpaperError,
+    apply_history_wallpaper,
+    prepare_wallpaper,
+    restore_wallpaper_after_resume,
+)
 
+
+def test_restore_after_resume_uses_existing_image_when_windows_resets_it(tmp_path, monkeypatch):
+    expected = tmp_path / "last.jpg"
+    Image.new("RGB", (32, 24)).save(expected)
+    applied = []
+    monkeypatch.setattr("app.wallpaper.apply_wallpaper", applied.append)
+    monkeypatch.setattr("app.wallpaper.current_wallpaper_path", lambda: expected)
+    assert not restore_wallpaper_after_resume(expected)
+
+    monkeypatch.setattr("app.wallpaper.current_wallpaper_path", lambda: None)
+    assert restore_wallpaper_after_resume(expected)
+    assert applied == [expected]
+    assert not restore_wallpaper_after_resume(tmp_path / "missing.jpg")
 
 class FakeClient:
     def __init__(self, width=5000, height=3000, color=(40, 80, 120)):

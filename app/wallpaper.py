@@ -146,9 +146,40 @@ def apply_history_wallpaper(
     cache: Path = WALLPAPER_DIR,
 ) -> dict[str, Any]:
     """将历史原图应用到桌面，保留缓存路径和照片信息。"""
-    converted = None
     try:
         path = restore_cached_wallpaper(entry, cache)
+    except OSError as exc:
+        raise WallpaperError("无法读取这张本地图片，请检查文件是否可用。") from exc
+    width, height = _apply_local_image(path, cache.parent / "desktop")
+
+    info = entry.photo
+    title = str(info.get("title") or "")
+    if not title:
+        title = "本地壁纸" if path.name.startswith("lumina-") else path.stem
+    author = str(info.get("author") or "")
+    author_url = str(info.get("author_url") or "")
+    photo_url = str(info.get("photo_url") or "")
+    return {
+        "file": str(path),
+        "width": width,
+        "height": height,
+        "photo": {
+            "description": title,
+            "local_only": not author,
+            "user": {
+                "name": author,
+                "link": author_url if author_url.startswith("https://unsplash.com/") else "",
+            },
+            "links": {
+                "html": photo_url if photo_url.startswith("https://unsplash.com/") else "https://unsplash.com/",
+            },
+        },
+    }
+
+
+def _apply_local_image(path: Path, desktop_dir: Path) -> tuple[int, int]:
+    converted = None
+    try:
         with Image.open(path) as image:
             if image.format == "JPEG" and image.getexif().get(274, 1) == 1:
                 width, height = image.size
@@ -156,7 +187,6 @@ def apply_history_wallpaper(
             else:
                 image = ImageOps.exif_transpose(image)
                 width, height = image.size
-                desktop_dir = cache.parent / "desktop"
                 desktop_dir.mkdir(parents=True, exist_ok=True)
                 with tempfile.NamedTemporaryFile(
                     prefix="history-", suffix=".jpg", dir=desktop_dir, delete=False
@@ -182,29 +212,19 @@ def apply_history_wallpaper(
                 except OSError:
                     LOGGER.debug("无法清理旧的桌面转换图片：%s", previous, exc_info=True)
 
-    info = entry.photo
-    title = str(info.get("title") or "")
-    if not title:
-        title = "本地壁纸" if path.name.startswith("lumina-") else path.stem
-    author = str(info.get("author") or "")
-    author_url = str(info.get("author_url") or "")
-    photo_url = str(info.get("photo_url") or "")
-    return {
-        "file": str(path),
-        "width": width,
-        "height": height,
-        "photo": {
-            "description": title,
-            "local_only": not author,
-            "user": {
-                "name": author,
-                "link": author_url if author_url.startswith("https://unsplash.com/") else "",
-            },
-            "links": {
-                "html": photo_url if photo_url.startswith("https://unsplash.com/") else "https://unsplash.com/",
-            },
-        },
-    }
+    return width, height
+
+
+def restore_wallpaper_after_resume(path: Path) -> bool:
+    """仅在 Windows 当前壁纸发生变化时重新应用本地图片。"""
+    expected = path.resolve()
+    if not expected.is_file():
+        return False
+    current = current_wallpaper_path()
+    if current is not None and current.resolve() == expected:
+        return False
+    _apply_local_image(expected, WALLPAPER_DIR.parent / "desktop")
+    return True
 
 
 def apply_wallpaper(path: Path) -> None:

@@ -4,6 +4,8 @@
 
 Lumina Wallpaper is a Windows and Linux desktop wallpaper app for Unsplash, built with Python and PySide6.
 
+> This project is for personal testing and learning only. Please avoid registering an Unsplash developer account, creating an app, or requesting an API key just to use it. [Unsplash API Guidelines](https://help.unsplash.com/en/articles/2511245-unsplash-api-guidelines)
+
 ![Lumina Wallpaper on first launch](docs/ui-onboarding.png)
 
 The screenshot shows the Chinese interface before an Unsplash Access Key has been added. The resolution selector reads the primary display's physical resolution, which is 3840 × 2160 in this example.
@@ -87,17 +89,9 @@ Linux packages are built on Ubuntu 24.04 and require glibc 2.39 or newer (Ubuntu
 
 Follow the [build instructions](#development-and-packaging), then open `dist\LuminaWallpaper\LuminaWallpaper.exe` in File Explorer. If you already have a portable archive, extract it completely first. Keep the entire `LuminaWallpaper` folder together with its dependencies when moving or sharing it. Windows SmartScreen may show an unknown-publisher prompt for the packaged executable.
 
-## Connect to Unsplash
+## Use an existing Unsplash Access Key
 
-1. Sign in to [Unsplash Developers](https://unsplash.com/developers) and create an app under **Your apps**.
-2. Review the API terms and copy the app's **Access Key**.
-3. Paste the key into the **连接 Unsplash** field in Lumina and select **保存并连接** (Save and Connect).
-
-Once the key is verified, the app shows **已连接** (Connected) and fetches a preview. You can update the key under **设置 → Unsplash 账户** (Settings → Unsplash Account).
-
-The app also includes a four-step registration guide. Select **如何获取 Access Key？** on the main screen or **注册 / 获取 Access Key** in Settings to open it; both the signup and developer pages are linked there.
-
-Unsplash demo apps start with a limit of 50 API requests per hour. If you reach the limit, wait for it to reset before trying again. [Unsplash API rate limits](https://unsplash.com/documentation#rate-limiting)
+If you already have an Access Key for personal testing, you can enter it in the app’s Unsplash connection field. The app stores it locally. History and Favorites can browse images already saved on your device.
 
 ## Using Lumina
 
@@ -209,4 +203,4 @@ Lumina supports Windows 10/11 and Linux (X11 and Wayland); macOS is not implemen
 
 ## License
 
-The source code is licensed under the [MIT License](LICENSE). Photos belong to their respective photographers and are subject to the [Unsplash License](https://unsplash.com/license) and [Unsplash API terms](https://unsplash.com/developers). Lumina is an unofficial project.
+The source code is licensed under the [MIT License](LICENSE). Photos belong to their respective photographers and are subject to the [Unsplash License](https://unsplash.com/license) and [Unsplash API terms](https://help.unsplash.com/en/articles/2511245-unsplash-api-guidelines). Lumina is an unofficial project.

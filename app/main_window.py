@@ -7,6 +7,7 @@ import html
 import logging
 import platform
 import sys
+from ctypes import wintypes
 from pathlib import Path
 from typing import Any, Callable
 
@@ -56,8 +57,13 @@ from .unsplash import (
     photographer_name,
     with_attribution,
 )
-from .unsplash_guide import UnsplashGuideDialog
-from .wallpaper import apply_history_wallpaper, human_bytes, open_in_explorer, prepare_wallpaper
+from .wallpaper import (
+    apply_history_wallpaper,
+    human_bytes,
+    open_in_explorer,
+    prepare_wallpaper,
+    restore_wallpaper_after_resume,
+)
 from .widgets import (
     ElidedLabel,
     LogoMark,
@@ -71,6 +77,8 @@ from .workers import Worker
 
 LOGGER = logging.getLogger(__name__)
 _DISCOVER_PAGE, _HISTORY_PAGE, _SETTINGS_PAGE = range(3)
+_WM_POWERBROADCAST = 0x0218
+_POWER_RESUME_EVENTS = {0x0007, 0x0012}  # PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC
 
 _KEYWORD_FIELD_TEXT = {
     QLocale.Language.English: ("Custom keywords", "e.g. misty forest, long exposure"),
@@ -171,6 +179,15 @@ class MainWindow(QMainWindow):
         self._schedule_timer.timeout.connect(self._check_schedule)
         self._schedule_timer.start()
         QTimer.singleShot(1800, self._check_schedule)
+
+        if sys.platform == "win32":
+            self._resume_timer = QTimer(self)
+            self._resume_timer.setSingleShot(True)
+            self._resume_timer.timeout.connect(self._restore_after_resume)
+            self._resume_checks = 0
+            self._resume_busy_retries = 0
+            # 隐藏启动到托盘时也需要原生窗口接收电源广播。
+            self.winId()
 
         # Qt 在部分 Windows 主题组合下不会发出 colorSchemeChanged；
         # 轮询一次注册表，确保“跟随系统”能真正自动切换。
@@ -389,16 +406,11 @@ class MainWindow(QMainWindow):
         top.setSpacing(10)
         title = QLabel("连接 Unsplash")
         title.setObjectName("H2")
-        subtitle = QLabel("填入 Access Key，解锁数百万张高清照片。")
+        subtitle = QLabel("使用已有的 Access Key 进行本地测试。")
         subtitle.setObjectName("Muted")
         top.addWidget(title)
         top.addWidget(subtitle)
         top.addStretch(1)
-        link = QPushButton("如何获取 Access Key？  ↗")
-        link.setObjectName("LinkButton")
-        link.setCursor(Qt.CursorShape.PointingHandCursor)
-        link.clicked.connect(self._show_unsplash_guide)
-        top.addWidget(link)
         layout.addLayout(top)
 
         row = QHBoxLayout()
@@ -614,11 +626,6 @@ class MainWindow(QMainWindow):
         self._settings_key_status.setObjectName("Hint")
         self._settings_key_status.setWordWrap(True)
         status_row.addWidget(self._settings_key_status, 1)
-        apply_link = QPushButton("注册 / 获取 Access Key  ↗")
-        apply_link.setObjectName("LinkButton")
-        apply_link.setCursor(Qt.CursorShape.PointingHandCursor)
-        apply_link.clicked.connect(self._show_unsplash_guide)
-        status_row.addWidget(apply_link)
         card_layout.addLayout(status_row)
         layout.addWidget(card)
 
@@ -741,7 +748,7 @@ class MainWindow(QMainWindow):
         license_link = QPushButton("API 使用条款  ↗")
         license_link.setObjectName("LinkButton")
         license_link.clicked.connect(
-            lambda: self._open_url("https://unsplash.com/developers")
+            lambda: self._open_url("https://help.unsplash.com/en/articles/2511245-unsplash-api-guidelines")
         )
         links.addWidget(unsplash_link)
         links.addWidget(license_link)
@@ -941,12 +948,6 @@ class MainWindow(QMainWindow):
         self.update()
         self._apply_dark_titlebar()
 
-    def _show_unsplash_guide(self) -> None:
-        UnsplashGuideDialog(self).exec()
-        if self._pages.currentIndex() == _SETTINGS_PAGE:
-            self._key_edit.setFocus()
-        else:
-            self._banner_input.setFocus()
 
     def _build_resolution_combo(self) -> None:
         combo = self._resolution_combo
@@ -1761,6 +1762,36 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if hasattr(self, "_toast"):
             self._toast._reposition()
+
+    def nativeEvent(self, event_type, message):  # noqa: N802
+        if event_type == b"windows_generic_MSG" and hasattr(self, "_resume_timer"):
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == _WM_POWERBROADCAST and msg.wParam in _POWER_RESUME_EVENTS:
+                self._resume_checks = 2
+                self._resume_busy_retries = 15
+                self._resume_timer.start(2000)
+        return super().nativeEvent(event_type, message)
+
+    def _restore_after_resume(self) -> None:
+        if self._really_quit or not self.settings.last_wallpaper_path:
+            return
+        if self._busy:
+            if self._resume_busy_retries:
+                self._resume_busy_retries -= 1
+                self._resume_timer.start(2000)
+            return
+
+        self._resume_checks -= 1
+        if self._resume_checks:
+            # Windows 外壳可能在恢复后稍晚才重新加载主题。
+            self._resume_timer.start(5000)
+        path = Path(self.settings.last_wallpaper_path)
+        self._run_worker(
+            "apply",
+            lambda: restore_wallpaper_after_resume(path),
+            lambda restored: LOGGER.info("系统唤醒后已恢复壁纸：%s", path) if restored else None,
+            lambda kind, message: LOGGER.warning("唤醒后恢复壁纸失败 [%s]：%s", kind, message),
+        )
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
