@@ -6,9 +6,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to build and upload (for example V1.1.0)"
-        required: true
-        default: "V1.1.0"
+        description: "Existing release tag (leave empty to build workflow artifacts only)"
+        required: false
         type: string
       overwrite_assets:
         description: "Overwrite existing release assets (only for replacing a broken build)"
@@ -20,7 +19,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: linux-packages-${{ github.event.release.tag_name || inputs.tag }}
+  group: linux-packages-${{ github.event.release.tag_name || inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -55,59 +54,52 @@ jobs:
       OVERWRITE_ASSETS: ${{ inputs.overwrite_assets == true && 'true' || 'false' }}
 
     steps:
-      - name: Validate release tag
+      - name: Resolve source
+        id: source
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          tag="$(printf '%s' "$TARGET_TAG" | tr -d '[:space:]')"
+          tag="$(printf '%s' "$TARGET_TAG" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
           if [ -z "$tag" ]; then
-            echo "No release tag was provided." >&2
-            exit 1
+            echo "Building workflow artifacts from $GITHUB_SHA."
+            exit 0
           fi
           version="${tag#[vV]}"
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Release tag must look like v1.2.3, got '$tag'." >&2
             exit 1
           fi
-          printf 'PACKAGE_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
-          printf 'TARGET_TAG=%s\n' "$tag" >> "$GITHUB_ENV"
-          echo "Building Linux $MATRIX_LABEL packages for $tag (version $version)."
-
-      - name: Checkout source
-        uses: actions/checkout@v4
-        with:
-          # 手动触发也只从 Release 对应的标签构建，禁止 master 覆盖发布源码。
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
-          fetch-depth: 1
-
-      - name: Resolve existing release tag
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          wanted="$TARGET_TAG"
-          mapfile -t releases < <(gh release list --limit 100 --json tagName --jq '.[].tagName')
-          if [ "${#releases[@]}" -eq 0 ]; then
-            echo "No GitHub releases found." >&2
-            exit 1
-          fi
+          releases="$(gh release list --limit 100 --exclude-drafts --json tagName --jq '.[].tagName')"
           resolved=""
-          shopt -s nocasematch
-          for candidate in "${releases[@]}"; do
-            if [[ "$candidate" == "$wanted" ]]; then
+          while IFS= read -r candidate; do
+            if [ "$candidate" = "$tag" ]; then
               resolved="$candidate"
               break
             fi
-          done
-          shopt -u nocasematch
+            if [ -z "$resolved" ] && [ "${candidate,,}" = "${tag,,}" ]; then
+              resolved="$candidate"
+            fi
+          done <<< "$releases"
           if [ -z "$resolved" ]; then
-            echo "No GitHub release matches '$wanted'. Existing releases: ${releases[*]}" >&2
+            echo "No GitHub release matches '$tag'. Leave the tag empty to build artifacts only." >&2
             exit 1
           fi
+          printf 'PACKAGE_VERSION=%s\n' "$version" >> "$GITHUB_ENV"
           printf 'RESOLVED_TAG=%s\n' "$resolved" >> "$GITHUB_ENV"
-          echo "Requested tag '$wanted'; using existing release tag '$resolved'."
+          printf 'ref=refs/tags/%s\n' "$resolved" >> "$GITHUB_OUTPUT"
+          echo "Requested tag '$tag'; using existing release tag '$resolved'."
+
+      - name: Checkout source
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.source.outputs.ref || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -130,20 +122,26 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
 
-      - name: Verify app version matches release tag
+      - name: Verify build version
         shell: bash
         run: |
           app_version="$(python -c 'from app import __version__; print(__version__)')"
-          if [ "$app_version" != "$PACKAGE_VERSION" ]; then
+          if ! [[ "$app_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid app version '$app_version'." >&2
+            exit 1
+          fi
+          if [ -n "${PACKAGE_VERSION:-}" ] && [ "$app_version" != "$PACKAGE_VERSION" ]; then
             echo "Version mismatch: tag is $PACKAGE_VERSION but app/__init__.py is $app_version." >&2
             echo "Bump the app version and tag together." >&2
             exit 1
           fi
+          PACKAGE_VERSION="$app_version"
           if ! grep -q "^## ${PACKAGE_VERSION}" CHANGELOG.md; then
             echo "CHANGELOG.md has no release notes section for $PACKAGE_VERSION." >&2
             exit 1
           fi
-          echo "App version $app_version and changelog match tag $TARGET_TAG."
+          printf 'PACKAGE_VERSION=%s\n' "$app_version" >> "$GITHUB_ENV"
+          echo "Verified Linux build version $app_version."
 
       - name: Run tests
         shell: bash
@@ -222,7 +220,7 @@ jobs:
           cat "SHA256SUMS-linux-${MATRIX_LABEL}.txt"
 
       - name: Upload Linux package artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: lumina-wallpaper-linux-${{ matrix.label }}
           path: |
@@ -233,6 +231,7 @@ jobs:
           retention-days: 14
 
       - name: Attach packages to GitHub release
+        if: steps.source.outputs.ref != ''
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -277,9 +276,9 @@ jobs:
         shell: bash
         run: |
           {
-            echo "### Linux $MATRIX_LABEL packages uploaded"
+            echo "### Linux $MATRIX_LABEL build artifacts"
             echo ""
-            echo "- Tag: \`$RESOLVED_TAG\`"
+            echo "- Source: \`${RESOLVED_TAG:-$GITHUB_SHA}\`"
             echo "- Version: \`$PACKAGE_VERSION\`"
             echo "- Debian arch: \`$DEB_ARCH\`"
             echo "- RPM arch: \`$RPM_ARCH\`"

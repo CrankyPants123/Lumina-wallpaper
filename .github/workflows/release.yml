@@ -6,9 +6,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to build and upload (for example V1.1.0)"
-        required: true
-        default: "V1.1.0"
+        description: "Existing release tag (leave empty to build workflow artifacts only)"
+        required: false
         type: string
       overwrite_assets:
         description: "Overwrite existing release assets (only for replacing a broken build)"
@@ -20,7 +19,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: windows-release-${{ github.event.release.tag_name || inputs.tag }}
+  group: windows-release-${{ github.event.release.tag_name || inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -33,51 +32,50 @@ jobs:
       OVERWRITE_ASSETS: ${{ inputs.overwrite_assets == true && 'true' || 'false' }}
 
     steps:
-      - name: Validate release tag
+      - name: Resolve source
+        id: source
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           $tag = "$env:TARGET_TAG".Trim()
           if ([string]::IsNullOrWhiteSpace($tag)) {
-            throw "No release tag was provided."
+            Write-Host "Building workflow artifacts from $env:GITHUB_SHA."
+            exit 0
           }
           $version = $tag -replace '^[vV]', ''
           if ($version -notmatch '^\d+\.\d+\.\d+$') {
             throw "Release tag must look like v1.2.3, got '$tag'."
           }
-          "TARGET_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Building Windows assets for $tag (version $version)"
-
-      - name: Checkout source
-        uses: actions/checkout@v4
-        with:
-          # 手动触发也只从 Release 对应的标签构建，避免 master 与发布源码不一致。
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
-          fetch-depth: 1
-
-      - name: Resolve existing release tag
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $wanted = "$env:TARGET_TAG".Trim()
-          $releases = gh release list --limit 100 --json tagName | ConvertFrom-Json
+          $releaseJson = gh release list --limit 100 --exclude-drafts --json tagName
           if ($LASTEXITCODE -ne 0) {
             throw "Unable to list GitHub releases."
           }
-          $match = $releases |
-            Where-Object { $_.tagName -ieq $wanted } |
-            Select-Object -First 1
+          $releases = $releaseJson | ConvertFrom-Json
+          $match = $releases | Where-Object { $_.tagName -ceq $tag } | Select-Object -First 1
+          if (-not $match) {
+            $match = $releases | Where-Object { $_.tagName -ieq $tag } | Select-Object -First 1
+          }
           if (-not $match) {
             $available = ($releases | ForEach-Object { $_.tagName }) -join ", "
-            throw "No GitHub release matches '$wanted'. Existing releases: $available"
+            throw "No GitHub release matches '$tag'. Existing releases: $available. Leave the tag empty to build artifacts only."
           }
           $resolved = $match.tagName
           "RESOLVED_TAG=$resolved" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "Requested tag '$wanted'; using existing release tag '$resolved'."
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ref=refs/tags/$resolved" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Requested tag '$tag'; using existing release tag '$resolved'."
+
+      - name: Checkout source
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.source.outputs.ref || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -89,16 +87,20 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
 
-      - name: Verify app version matches release tag
+      - name: Verify build version
         shell: pwsh
         run: |
           $appVersion = (& python -c "from app import __version__; print(__version__)").Trim()
           if ($LASTEXITCODE -ne 0) {
             throw "Unable to read app/__init__.py version."
           }
-          if ($appVersion -ne $env:VERSION) {
+          if ($appVersion -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid app version '$appVersion'."
+          }
+          if ($env:VERSION -and $appVersion -ne $env:VERSION) {
             throw "Version mismatch: tag is $env:VERSION but app/__init__.py is $appVersion. Bump the app version and tag together."
           }
+          $env:VERSION = $appVersion
           $versionInfo = Get-Content "assets\version_info.txt" -Raw
           if ($versionInfo -notmatch "FileVersion', '([^']+)'") {
             throw "Unable to read FileVersion from assets/version_info.txt."
@@ -109,7 +111,8 @@ jobs:
           if (-not (Select-String -Path "CHANGELOG.md" -Pattern "^## $([regex]::Escape($env:VERSION))" -Quiet)) {
             throw "CHANGELOG.md has no release notes section for $env:VERSION."
           }
-          Write-Host "App version $appVersion, Windows version resource, and changelog match tag $env:TARGET_TAG."
+          "VERSION=$appVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Verified Windows build version $appVersion."
 
       - name: Run tests
         shell: pwsh
@@ -188,7 +191,7 @@ jobs:
           Get-Content "dist\SHA256SUMS.txt"
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: LuminaWallpaper-Windows-${{ env.VERSION }}
           path: |
@@ -199,6 +202,7 @@ jobs:
           retention-days: 14
 
       - name: Attach assets to GitHub release
+        if: steps.source.outputs.ref != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -246,9 +250,9 @@ jobs:
         shell: pwsh
         run: |
           $lines = @(
-            "### Windows release assets uploaded",
+            "### Windows build artifacts",
             "",
-            "- Tag: ``$env:RESOLVED_TAG``",
+            "- Source: ``$(if ($env:RESOLVED_TAG) { $env:RESOLVED_TAG } else { $env:GITHUB_SHA })``",
             "- Version: ``$env:VERSION``",
             "- Installer: ``LuminaWallpaper-Setup-$env:VERSION.exe``",
             "- Portable: ``LuminaWallpaper-$env:VERSION-portable.zip``",
