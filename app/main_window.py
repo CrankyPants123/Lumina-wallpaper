@@ -63,7 +63,9 @@ from .wallpaper import (
     open_in_explorer,
     prepare_wallpaper,
     restore_wallpaper_after_resume,
+    wallpaper_change_reason,
 )
+from .wallpaper_monitor import WallpaperMonitor
 from .widgets import (
     ElidedLabel,
     LogoMark,
@@ -78,6 +80,9 @@ from .workers import Worker
 LOGGER = logging.getLogger(__name__)
 _DISCOVER_PAGE, _HISTORY_PAGE, _SETTINGS_PAGE = range(3)
 _WM_POWERBROADCAST = 0x0218
+_WM_SETTINGCHANGE = 0x001A
+_SPI_SETDESKWALLPAPER = 0x0014
+_PBT_APMSUSPEND = 0x0004
 _POWER_RESUME_EVENTS = {0x0007, 0x0012}  # PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC
 
 _KEYWORD_FIELD_TEXT = {
@@ -181,6 +186,15 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(1800, self._check_schedule)
 
         if sys.platform == "win32":
+            self._wallpaper_monitor = WallpaperMonitor()
+            self._wallpaper_monitor.sample("启动")
+            self._wallpaper_poll = QTimer(self)
+            self._wallpaper_poll.setInterval(2000)
+            self._wallpaper_poll.timeout.connect(lambda: self._sample_wallpaper("定时检查"))
+            self._wallpaper_poll.start()
+            self._wallpaper_notice = QTimer(self)
+            self._wallpaper_notice.setSingleShot(True)
+            self._wallpaper_notice.timeout.connect(lambda: self._sample_wallpaper("Windows 设置变更通知"))
             self._resume_timer = QTimer(self)
             self._resume_timer.setSingleShot(True)
             self._resume_timer.timeout.connect(self._restore_after_resume)
@@ -1225,6 +1239,7 @@ class MainWindow(QMainWindow):
             lambda: apply_history_wallpaper(entry),
             lambda meta: self._handle_applied(meta, source="history"),
             lambda _kind, message: self._toast.show_message(message.split("\n")[0], "error", 5200),
+            wallpaper_reason="历史或收藏",
         )
 
     def _apply_candidate(self) -> None:
@@ -1264,7 +1279,7 @@ class MainWindow(QMainWindow):
             self._preview_card.set_loading(False)
             self._toast.show_message(message.split("\n")[0], "error", 5200)
 
-        self._run_worker("apply", task, success, failure)
+        self._run_worker("apply", task, success, failure, wallpaper_reason="手动应用预览")
 
     def _refresh_preview(self) -> None:
         if not self._ensure_key():
@@ -1357,7 +1372,10 @@ class MainWindow(QMainWindow):
         def failure(kind: str, message: str) -> None:
             self._on_change_failure(kind, message, source=source)
 
-        self._run_worker("change", task, success, failure)
+        self._run_worker(
+            "change", task, success, failure,
+            wallpaper_reason="定时更换" if source == "auto" else "手动更换",
+        )
 
     def _handle_applied(self, meta: dict[str, Any], source: str) -> None:
         photo = meta.get("photo") or {}
@@ -1526,9 +1544,21 @@ class MainWindow(QMainWindow):
         fn: Callable[[], Any],
         on_success: Callable[[Any], None],
         on_failure: Callable[[str, str], None],
+        *,
+        wallpaper_reason: str | None = None,
     ) -> None:
         self._set_busy(kind)
-        worker = Worker(fn)
+
+        def run() -> Any:
+            if wallpaper_reason is None:
+                return fn()
+            token = wallpaper_change_reason.set(wallpaper_reason)
+            try:
+                return fn()
+            finally:
+                wallpaper_change_reason.reset(token)
+
+        worker = Worker(run)
         # 必须保留引用：QRunnable 执行完毕后若 Python 侧对象被回收，
         # 尚未派发的 finished / failed 队列信号会一起消失。
         self._workers.add(worker)
@@ -1766,14 +1796,29 @@ class MainWindow(QMainWindow):
     def nativeEvent(self, event_type, message):  # noqa: N802
         if event_type == b"windows_generic_MSG" and hasattr(self, "_resume_timer"):
             msg = wintypes.MSG.from_address(int(message))
-            if msg.message == _WM_POWERBROADCAST and msg.wParam in _POWER_RESUME_EVENTS:
-                self._resume_checks = 2
-                self._resume_busy_retries = 15
-                self._resume_timer.start(2000)
+            if msg.message == _WM_SETTINGCHANGE and msg.wParam == _SPI_SETDESKWALLPAPER:
+                self._wallpaper_notice.start(100)
+            elif msg.message == _WM_POWERBROADCAST:
+                if msg.wParam == _PBT_APMSUSPEND:
+                    LOGGER.info("电源事件：系统即将休眠或睡眠")
+                elif msg.wParam in _POWER_RESUME_EVENTS:
+                    LOGGER.info("电源事件：系统已唤醒（通知 0x%04X）", msg.wParam)
+                    self._wallpaper_monitor.note_resume()
+                    self._resume_checks = 2
+                    self._resume_busy_retries = 15
+                    self._resume_timer.start(2000)
+                    QTimer.singleShot(0, lambda: self._sample_wallpaper("系统唤醒"))
         return super().nativeEvent(event_type, message)
 
+    def _sample_wallpaper(self, trigger: str) -> None:
+        if not self._really_quit:
+            self._wallpaper_monitor.sample(trigger)
+
     def _restore_after_resume(self) -> None:
-        if self._really_quit or not self.settings.last_wallpaper_path:
+        if self._really_quit:
+            return
+        self._sample_wallpaper("唤醒恢复检查")
+        if not self.settings.last_wallpaper_path:
             return
         if self._busy:
             if self._resume_busy_retries:
@@ -1791,6 +1836,7 @@ class MainWindow(QMainWindow):
             lambda: restore_wallpaper_after_resume(path),
             lambda restored: LOGGER.info("系统唤醒后已恢复壁纸：%s", path) if restored else None,
             lambda kind, message: LOGGER.warning("唤醒后恢复壁纸失败 [%s]：%s", kind, message),
+            wallpaper_reason="唤醒后自动恢复",
         )
 
     def showEvent(self, event) -> None:  # noqa: N802
