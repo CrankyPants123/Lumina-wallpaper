@@ -1673,7 +1673,8 @@ class MainWindow(QMainWindow):
         self.settings.start_at_login = checked
         self._persist()
         self._toast.show_message(
-            "已开启开机启动。" if checked else "已关闭开机启动。", "success"
+            "已开启开机启动，登录后会在托盘运行。" if checked else "已关闭开机启动。",
+            "success",
         )
 
     def _on_close_to_tray_toggled(self, checked: bool) -> None:
