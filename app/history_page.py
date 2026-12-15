@@ -227,6 +227,8 @@ class HistoryPage(QWidget):
         super().__init__()
         self._settings = settings
         self._cards: list[HistoryCard] = []
+        self._history_worker: Worker | None = None
+        self._refresh_pending = False
         self._favorite_worker: Worker | None = None
         self._columns = 0
 
@@ -280,14 +282,36 @@ class HistoryPage(QWidget):
             card.update()
 
     def refresh(self) -> None:
-        try:
-            entries = list_history(
-                current_path=self._settings.last_wallpaper_path,
-                current_photo=self._settings.last_photo,
-            )
-        except OSError:
+        if self._history_worker is not None:
+            self._refresh_pending = True
+            return
+        self._history_worker = Worker(
+            list_history,
+            current_path=self._settings.last_wallpaper_path,
+            current_photo=self._settings.last_photo,
+        )
+        self._history_worker.signals.finished.connect(self._history_loaded)
+        self._history_worker.signals.failed.connect(self._history_failed)
+        self._relayout()
+        QThreadPool.globalInstance().start(self._history_worker)
+
+    def _finish_history_load(self) -> bool:
+        self._history_worker = None
+        if self._refresh_pending:
+            self._refresh_pending = False
+            self.refresh()
+            return False
+        return True
+
+    @Slot(str, str)
+    def _history_failed(self, _kind: str, _message: str) -> None:
+        if self._finish_history_load():
             self._empty.setText("无法读取本地壁纸。")
             self._content.setCurrentWidget(self._empty)
+
+    @Slot(object)
+    def _history_loaded(self, entries: list[HistoryEntry]) -> None:
+        if not self._finish_history_load():
             return
         if entries != [card.entry for card in self._cards]:
             previous = {card.entry.path: card for card in self._cards}
@@ -323,7 +347,10 @@ class HistoryPage(QWidget):
             self._grid.addWidget(card, *divmod(visible, columns))
             card.show()
             visible += 1
-        self._empty.setText("暂无收藏" if saved_only else "暂无历史壁纸")
+        if self._history_worker is not None:
+            self._empty.setText("正在读取本地壁纸…")
+        else:
+            self._empty.setText("暂无收藏" if saved_only else "暂无历史壁纸")
         self._content.setCurrentWidget(self._scroll if visible else self._empty)
 
     @Slot(object)
