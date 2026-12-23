@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import tempfile
+from contextvars import ContextVar
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -25,6 +26,7 @@ from .unsplash import (
 )
 
 LOGGER = logging.getLogger(__name__)
+wallpaper_change_reason = ContextVar("wallpaper_change_reason", default="未标记")
 Image.MAX_IMAGE_PIXELS = 120_000_000
 KEEP_WALLPAPERS = 24
 
@@ -219,10 +221,12 @@ def restore_wallpaper_after_resume(path: Path) -> bool:
     """仅在 Windows 当前壁纸发生变化时重新应用本地图片。"""
     expected = path.resolve()
     if not expected.is_file():
+        LOGGER.info("壁纸恢复检查跳过：原图不存在 %r", str(expected))
         return False
     current = current_wallpaper_path()
     if current is not None and current.resolve() == expected:
         return False
+    LOGGER.info("壁纸恢复检查发现不一致：系统路径=%r；预期路径=%r", str(current) if current else None, str(expected))
     _apply_local_image(expected, WALLPAPER_DIR.parent / "desktop")
     return True
 
@@ -256,6 +260,8 @@ def apply_wallpaper(path: Path) -> None:
         ctypes.c_uint,
     ]
     user32.SystemParametersInfoW.restype = ctypes.c_bool
+    reason = wallpaper_change_reason.get()
+    LOGGER.info("应用请求设置壁纸：原因=%s；路径=%r", reason, str(resolved))
     result = user32.SystemParametersInfoW(
         SPI_SETDESKWALLPAPER,
         0,
@@ -264,6 +270,7 @@ def apply_wallpaper(path: Path) -> None:
     )
     if not result:
         error_code = ctypes.get_last_error()
+        LOGGER.warning("应用设置壁纸失败：原因=%s；Windows 错误=%d；路径=%r", reason, error_code, str(resolved))
         if error_code == 5:
             raise WallpaperError(
                 "Windows 拒绝设置桌面壁纸：当前进程权限不足（错误码 5）。\n"
@@ -273,6 +280,7 @@ def apply_wallpaper(path: Path) -> None:
         raise WallpaperError(
             f"Windows 未能设置桌面壁纸（错误码 {error_code}），请稍后重试。"
         )
+    LOGGER.info("Windows 已接受应用的壁纸设置：原因=%s；路径=%r", reason, str(resolved))
 
 
 def prune_wallpapers(directory: Path, keep: int = KEEP_WALLPAPERS, current: Path | None = None) -> None:
@@ -294,7 +302,8 @@ def prune_wallpapers(directory: Path, keep: int = KEEP_WALLPAPERS, current: Path
             LOGGER.debug("清理旧壁纸失败: %s", old)
 
 
-def current_wallpaper_path() -> Path | None:
+def query_windows_wallpaper_path() -> str | None:
+    """成功时返回 Windows 报告的路径（空字符串表示无壁纸），失败返回 None。"""
     if sys.platform != "win32":
         return None
     try:
@@ -303,12 +312,22 @@ def current_wallpaper_path() -> Path | None:
         ok = ctypes.windll.user32.SystemParametersInfoW(
             SPI_GETDESKWALLPAPER, len(buffer), buffer, 0
         )
-        if ok and buffer.value:
-            path = Path(buffer.value)
+        if ok:
+            return buffer.value
+    except (OSError, ValueError):
+        LOGGER.debug("读取 Windows 壁纸路径失败", exc_info=True)
+    return None
+
+
+def current_wallpaper_path() -> Path | None:
+    value = query_windows_wallpaper_path()
+    if value:
+        path = Path(value)
+        try:
             if path.is_file():
                 return path
-    except Exception:
-        pass
+        except OSError:
+            LOGGER.debug("无法访问 Windows 壁纸路径", exc_info=True)
     return None
 
 
