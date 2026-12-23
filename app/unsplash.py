@@ -13,6 +13,8 @@ from __future__ import annotations
 import logging
 import platform
 import random
+import re
+import ssl
 from dataclasses import dataclass
 from typing import Any, Iterable
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -30,6 +32,45 @@ USER_AGENT = f"LuminaWallpaper/{__version__} ({platform.system() or 'Unknown'})"
 TIMEOUT = (12, 40)
 MAX_PHOTO_BYTES = 40 * 1024 * 1024
 MAX_PREVIEW_BYTES = 12 * 1024 * 1024
+
+
+def _log_network_error(operation: str, host: str, error: Exception) -> None:
+    """只记录结构化原因，异常原文可能包含查询参数、代理密码或密钥。"""
+    chain: list[str] = []
+    seen: set[int] = set()
+    cause: BaseException | None = error
+    while cause is not None and id(cause) not in seen and len(chain) < 12:
+        seen.add(id(cause))
+        detail = type(cause).__name__
+        if isinstance(cause, ssl.SSLError) and cause.reason:
+            detail += f"({cause.reason})"
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            code = getattr(cause, "verify_code", None)
+            reason = {
+                9: "证书尚未生效", 10: "证书已过期", 18: "自签名证书",
+                19: "证书链含自签名证书", 20: "无法找到本地颁发者证书",
+                21: "无法验证证书链", 62: "证书主机名不匹配",
+            }.get(code, "证书校验失败")
+            detail += f"({reason}，校验码={code})"
+        elif isinstance(cause, OSError):
+            number = getattr(cause, "winerror", None) or cause.errno
+            if number is not None:
+                detail += f"(错误码={number})"
+        chain.append(detail)
+        # requests 和 urllib3 也会把底层异常放在 reason、original_error 或 args 里。
+        nested = (cause.__cause__, getattr(cause, "reason", None),
+                  getattr(cause, "original_error", None), *cause.args, cause.__context__)
+        cause = next((item for item in nested if isinstance(item, BaseException)
+                      and id(item) not in seen), None)
+    # 有些版本只留下格式化后的错误文字，严格限制可提取的标记。
+    if len(chain) == 1:
+        marker = re.search(
+            r"\[SSL: ([A-Z_0-9]{1,64})\]|\[((?:WinError|Errno) -?\d{1,10})\]",
+            str(error),
+        )
+        if marker:
+            chain.append(marker.group(1) or marker.group(2))
+    LOGGER.warning("%s失败，目标=%s，异常链=%s", operation, host, " → ".join(chain))
 
 
 def _is_https_host(url: str, expected_host: str) -> bool:
@@ -185,11 +226,15 @@ class UnsplashClient:
         url = f"{API_ROOT}{path}"
         try:
             response = self.session.get(url, params=params, timeout=TIMEOUT)
-        except requests.exceptions.Timeout as exc:
-            raise NetworkError("连接 Unsplash 超时，请检查网络后重试。") from exc
-        except requests.exceptions.SSLError as exc:
-            raise NetworkError("无法建立安全连接，请检查系统时间或网络代理。") from exc
         except requests.exceptions.RequestException as exc:
+            operation = {"/photos/random": "密钥验证", "/search/photos": "壁纸搜索"}.get(path, "接口请求")
+            _log_network_error(operation, API_HOST, exc)
+            if isinstance(exc, requests.exceptions.Timeout):
+                raise NetworkError("连接 Unsplash 超时，请检查网络后重试。") from exc
+            if isinstance(exc, requests.exceptions.ProxyError):
+                raise NetworkError("无法连接代理服务器，请检查网络代理。") from exc
+            if isinstance(exc, requests.exceptions.SSLError):
+                raise NetworkError("与 Unsplash 建立安全连接失败，请查看日志了解详情。") from exc
             raise NetworkError("无法连接 Unsplash，请检查网络后重试。") from exc
 
         if response.status_code == 401:
@@ -345,9 +390,10 @@ class UnsplashClient:
                 if not chunks:
                     raise NetworkError("下载到的图片为空，请重试。")
                 return b"".join(chunks)
-        except requests.exceptions.Timeout as exc:
-            raise NetworkError("图片下载超时，请检查网络后重试。") from exc
         except requests.exceptions.RequestException as exc:
+            _log_network_error("图片下载", IMAGE_HOST, exc)
+            if isinstance(exc, requests.exceptions.Timeout):
+                raise NetworkError("图片下载超时，请检查网络后重试。") from exc
             raise NetworkError("图片下载失败，请检查网络后重试。") from exc
 
     def fetch_preview(self, photo: dict[str, Any]) -> bytes:
@@ -362,14 +408,14 @@ class UnsplashClient:
         if not location or not self.access_key:
             return False
         if not _is_https_host(location, API_HOST):
-            LOGGER.warning("拒绝向非 Unsplash API 域名上报下载：%s", location)
+            LOGGER.warning("拒绝向非 Unsplash API 域名上报下载")
             return False
         try:
             # 这是 API 请求，使用带 Authorization 的 session。
             response = self.session.get(location, timeout=(8, 20))
             return response.status_code < 400
-        except requests.exceptions.RequestException:
-            LOGGER.info("上报 download_location 失败（不影响壁纸设置）")
+        except requests.exceptions.RequestException as exc:
+            _log_network_error("下载上报（不影响壁纸设置）", API_HOST, exc)
             return False
 
 

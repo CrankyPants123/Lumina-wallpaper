@@ -295,3 +295,66 @@ def test_find_photo_reports_unsuitable(monkeypatch):
     with pytest.raises(NoSuitablePhoto) as exc:
         client.find_photo([("nature", "自然")], 3840, 2160)
     assert "3840" in str(exc.value)
+
+
+def test_ssl_diagnostics_hide_request_and_credentials(monkeypatch, caplog):
+    import ssl
+
+    import requests
+    from urllib3.exceptions import MaxRetryError, SSLError
+
+    client = UnsplashClient("private-key")
+    cert = ssl.SSLCertVerificationError(1, "private-key")
+    cert.verify_code = 10
+    cert.reason = "CERTIFICATE_VERIFY_FAILED"
+    retry = MaxRetryError(None, "/search/photos?query=private-query", SSLError(cert))
+
+    def fail(*args, **kwargs):
+        raise requests.exceptions.SSLError(retry)
+
+    monkeypatch.setattr(client.session, "get", fail)
+    with pytest.raises(NetworkError) as caught:
+        client._api_get("/search/photos")
+    assert "系统时间" not in str(caught.value)
+    for part in ("壁纸搜索", "api.unsplash.com", "MaxRetryError", "CERTIFICATE_VERIFY_FAILED",
+                 "证书已过期", "校验码=10"):
+        assert part in caplog.text
+    assert "private-" not in caplog.text
+
+
+def test_proxy_diagnostics_for_image_and_download_report(monkeypatch, caplog):
+    import requests
+
+    client = UnsplashClient("private-key")
+
+    def fail(*args, **kwargs):
+        try:
+            raise ConnectionRefusedError(10061, "http://user:private-pass@localhost")
+        except ConnectionRefusedError as cause:
+            raise requests.exceptions.ProxyError("private-key") from cause
+
+    monkeypatch.setattr(client.image_session, "get", fail)
+    monkeypatch.setattr(client.session, "get", fail)
+    with pytest.raises(NetworkError):
+        client.fetch_preview(PHOTO)
+    assert not client.trigger_download(PHOTO)
+    assert not client.trigger_download({"links": {"download_location": "https://bad.test/private-url"}})
+    for part in ("图片下载", "images.unsplash.com", "下载上报", "ProxyError",
+                 "ConnectionRefusedError", "10061"):
+        assert part in caplog.text
+    assert "private-" not in caplog.text
+
+
+def test_flat_ssl_error_exposes_only_reason(monkeypatch, caplog):
+    import requests
+
+    client = UnsplashClient("private-key")
+
+    def fail(*args, **kwargs):
+        raise requests.exceptions.SSLError("[SSL: WRONG_VERSION_NUMBER] private-key")
+
+    monkeypatch.setattr(client.session, "get", fail)
+    with pytest.raises(NetworkError):
+        client._api_get("/photos/random")
+    assert "WRONG_VERSION_NUMBER" in caplog.text
+    assert "private-key" not in caplog.text
