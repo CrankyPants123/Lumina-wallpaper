@@ -29,7 +29,9 @@ class HistoryEntry:
     modified_at: float
     photo: dict[str, Any]
     favorite: bool
-    favorite_paths: tuple[Path, ...] = ()
+    favorite_path: Path | None = None
+    digest: bytes = b""
+    copies: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -83,9 +85,9 @@ def _fingerprint(path: Path) -> _ImageFingerprint | None:
         return None
 
 
-def _same_image(first: Path, second: Path) -> bool:
+def _same_file_contents(first: Path, second: Path) -> bool:
     left, right = _fingerprint(first), _fingerprint(second)
-    return left is not None and right is not None and left.matches(right)
+    return left is not None and right is not None and left.digest == right.digest
 
 
 def _metadata_path(path: Path) -> Path:
@@ -159,7 +161,8 @@ def list_history(
         photo = _read_photo_info(path)
         if not photo and path == current and current_photo:
             photo = _photo_info(current_photo)
-        item = HistoryEntry(path, modified_at, photo, path.parent == favorites)
+        item = HistoryEntry(path, modified_at, photo, path.parent == favorites,
+                            digest=fingerprint.digest if fingerprint else b"")
         for existing, group in groups:
             if fingerprint is not None and existing is not None and fingerprint.matches(existing):
                 group.append(item)
@@ -169,11 +172,24 @@ def list_history(
 
     entries = []
     for _, group in groups:
-        display = next((item for item in group if not item.favorite), group[0])
-        favorite_paths = tuple(item.path for item in group if item.favorite)
-        photo = display.photo or next((item.photo for item in group if item.photo), {})
+        saved_version = next((item for item in group if item.favorite), None)
+        display = group[0]
+        if saved_version is not None:
+            display = next(
+                (
+                    item for item in group
+                    if not item.favorite and _same_file_contents(item.path, saved_version.path)
+                ),
+                saved_version,
+            )
+        photo = display.photo or (saved_version.photo if saved_version else {})
         entries.append(
-            HistoryEntry(display.path, group[0].modified_at, photo, bool(favorite_paths), favorite_paths)
+            HistoryEntry(
+                display.path, group[0].modified_at, photo,
+                saved_version is not None, saved_version.path if saved_version else None,
+                display.digest,
+                tuple(item.path for item in group if item.digest == display.digest and display.digest),
+            )
         )
     return entries
 
@@ -184,6 +200,39 @@ def _remove_image(path: Path) -> None:
         _metadata_path(path).unlink(missing_ok=True)
     except OSError:
         LOGGER.debug("无法清理壁纸信息：%s", path, exc_info=True)
+
+
+def delete_history(
+    entries: list[HistoryEntry],
+    current_path: str,
+    cache: Path = WALLPAPER_DIR,
+    favorites: Path = FAVORITES_DIR,
+) -> tuple[int, int, int]:
+    """Delete only the exact copies shown at confirmation, never visual matches."""
+    current = Path(current_path) if current_path else None
+    deleted = skipped = failed = 0
+    with _FILE_LOCK:
+        for entry in entries:
+            if current in entry.copies:
+                skipped += 1
+                continue
+            try:
+                if not entry.copies:
+                    raise OSError("无法验证图片")
+                for path in entry.copies:
+                    if (path.parent not in (cache, favorites) or path.is_symlink()
+                            or path.suffix.lower() not in _IMAGE_SUFFIXES):
+                        raise OSError("非历史图片")
+                    fingerprint = _fingerprint(path)
+                    if fingerprint is None or fingerprint.digest != entry.digest:
+                        raise OSError("图片已更改")
+                for path in entry.copies:
+                    _remove_image(path)
+                deleted += 1
+            except OSError:
+                LOGGER.warning("删除历史壁纸失败：%s", entry.path, exc_info=True)
+                failed += 1
+    return deleted, skipped, failed
 
 
 def remove_cached_wallpaper(path: Path) -> None:
@@ -208,10 +257,11 @@ def restore_cached_wallpaper(
 def _restore_cached(entry: HistoryEntry, cache: Path, favorites: Path) -> Path:
     if entry.path.parent == cache and entry.path.is_file():
         return entry.path
-    saved = entry.favorite_paths or (favorites / entry.path.name,)
-    source = next((path for path in (entry.path, *saved) if path.is_file()), entry.path)
+    source = entry.path
+    if not source.is_file() and entry.favorite:
+        source = entry.favorite_path or (favorites / entry.path.name)
     original = cache / entry.path.name
-    if original.is_file() and _same_image(original, source):
+    if original.is_file() and _same_file_contents(original, source):
         return original
     cache.mkdir(parents=True, exist_ok=True)
     target = _unused_path(original)
@@ -238,15 +288,13 @@ def set_favorite(
         if favorite and not entry.favorite:
             favorites.mkdir(parents=True, exist_ok=True)
             target = favorites / entry.path.name
-            if not target.is_file() or not _same_image(entry.path, target):
+            if not target.is_file() or not _same_file_contents(entry.path, target):
                 _copy_wallpaper(entry.path, _unused_path(target), entry.photo)
         elif not favorite and entry.favorite:
-            saved = entry.favorite_paths or (favorites / entry.path.name,)
-            if any(path.is_file() for path in saved):
+            saved = entry.favorite_path or (favorites / entry.path.name)
+            if saved.is_file():
                 _restore_cached(entry, cache, favorites)
-                for path in saved:
-                    if path.is_file():
-                        _remove_image(path)
+                _remove_image(saved)
     return favorite
 
 

@@ -9,6 +9,8 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QRectF, QSize, Qt, QThreadPool, QUrl, Signal, Slot
 from PySide6.QtGui import QColor, QContextMenuEvent, QImage, QImageReader, QPainter, QPainterPath
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QMessageBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -24,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .config import Settings
-from .history import HistoryEntry, list_history, read_wallpaper_bytes, set_favorite
+from .history import HistoryEntry, delete_history, list_history, read_wallpaper_bytes, set_favorite
 from .unsplash import with_attribution
 from .widgets import ElidedLabel, SegmentedControl
 from .workers import Worker
@@ -59,6 +61,7 @@ def _credit_link(label: str, url: str) -> str:
 
 
 class HistoryCard(QWidget):
+    delete_requested = Signal(object)
     favorite_requested = Signal(object)
     wallpaper_requested = Signal(object)
 
@@ -100,6 +103,15 @@ class HistoryCard(QWidget):
         self._menu.addAction("设为壁纸", self._request_wallpaper)
         self._menu.addAction(self.favorite_button.text(), self._request_favorite)
 
+        self._menu.addSeparator()
+        self._menu.addAction("删除…", lambda: self.delete_requested.emit(self.entry))
+        self.check = QCheckBox(self)
+        self.check.setAccessibleName("选择 " + title)
+        self.check.setStyleSheet("QCheckBox { background: #252b34; padding: 6px; border-radius: 6px; }")
+        self.check.adjustSize()
+        self.check.move(10, 10)
+        self.check.hide()
+
         author = str(entry.photo.get("author") or "")
         if author:
             credit = QLabel(
@@ -133,23 +145,39 @@ class HistoryCard(QWidget):
         self.wallpaper_requested.emit(self.entry)
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # noqa: N802
+        if not self.check.isHidden():
+            event.accept()
+            return
         position = event.globalPos()
         if event.reason() == QContextMenuEvent.Reason.Keyboard:
             position = self.mapToGlobal(self.rect().center())
         event.accept()
         self._menu.popup(position)
 
+    def set_managing(self, active: bool) -> None:
+        self.check.setVisible(active)
+        if not active:
+            self.check.setChecked(False)
+        self._sync_overlay()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if not self.check.isHidden() and event.button() == Qt.MouseButton.LeftButton:
+            self.check.toggle()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def _sync_overlay(self) -> None:
-        self._overlay.setVisible(self.underMouse() or self.hasFocus())
+        self._overlay.setVisible(self.check.isHidden() and (self.underMouse() or self.hasFocus()))
         self.update()
 
     def enterEvent(self, event) -> None:  # noqa: N802
         super().enterEvent(event)
-        self._overlay.show()
+        self._sync_overlay()
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         super().leaveEvent(event)
-        self._overlay.setVisible(self.hasFocus())
+        self._sync_overlay()
 
     def focusInEvent(self, event) -> None:  # noqa: N802
         super().focusInEvent(event)
@@ -161,7 +189,10 @@ class HistoryCard(QWidget):
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self._request_favorite()
+            if self.check.isHidden():
+                self._request_favorite()
+            else:
+                self.check.toggle()
             event.accept()
             return
         super().keyPressEvent(event)
@@ -202,7 +233,12 @@ class HistoryCard(QWidget):
             painter.setPen(QColor(palette.accent))
             painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "★")
             painter.setBrush(Qt.BrushStyle.NoBrush)
-        if self.hasFocus():
+        if self.check.isChecked():
+            painter.fillPath(clip, QColor(0, 0, 0, 65))
+            painter.setPen(QColor(palette.accent))
+            for inset in (1, 2, 3):
+                painter.drawRoundedRect(bounds.adjusted(inset, inset, -inset, -inset), 10, 10)
+        elif self.hasFocus():
             painter.setPen(QColor(palette.accent))
             painter.drawPath(clip)
 
@@ -230,6 +266,7 @@ class HistoryPage(QWidget):
         self._history_worker: Worker | None = None
         self._refresh_pending = False
         self._favorite_worker: Worker | None = None
+        self._delete_worker: Worker | None = None
         self._columns = 0
 
         layout = QVBoxLayout(self)
@@ -240,8 +277,18 @@ class HistoryPage(QWidget):
         heading.setObjectName("H1")
         header.addWidget(heading)
         header.addStretch(1)
+        self._select_all = QPushButton("全选")
+        self._select_all.clicked.connect(self._toggle_all)
+        self._delete = QPushButton("删除所选")
+        self._delete.clicked.connect(self._delete_selected)
+        self._manage = QPushButton("批量管理")
+        self._manage.setCheckable(True)
+        self._manage.toggled.connect(self._manage_changed)
+        for button in (self._select_all, self._delete, self._manage):
+            button.setProperty("variant", "outline")
+            header.addWidget(button)
         self._filter = SegmentedControl([("all", "全部"), ("saved", "已收藏")])
-        self._filter.changed.connect(self._relayout)
+        self._filter.changed.connect(self._filter_changed)
         header.addWidget(self._filter)
         layout.addLayout(header)
 
@@ -264,6 +311,102 @@ class HistoryPage(QWidget):
         self._content.addWidget(self._scroll)
         self._content.addWidget(self._empty)
         layout.addWidget(self._content, 1)
+        self._manage_changed(False)
+
+    def _filter_changed(self) -> None:
+        self._set_checks(False)
+        self._relayout()
+
+    def _manage_changed(self, active: bool) -> None:
+        self._manage.setText("完成" if active else "批量管理")
+        self._select_all.setVisible(active)
+        self._delete.setVisible(active)
+        if not active:
+            self._set_checks(False)
+        for card in self._cards:
+            card.set_managing(active)
+        self._update_selection()
+
+    def _visible_cards(self) -> list[HistoryCard]:
+        saved = self._filter.value() == "saved"
+        return [card for card in self._cards if not saved or card.entry.favorite]
+
+    def _set_checks(self, checked: bool) -> None:
+        for card in self._visible_cards() if checked else self._cards:
+            card.check.blockSignals(True)
+            card.check.setChecked(checked)
+            card.check.blockSignals(False)
+            card.update()
+        self._update_selection()
+
+    def _toggle_all(self) -> None:
+        self._set_checks(any(not card.check.isChecked() for card in self._visible_cards()))
+
+    def _update_selection(self) -> None:
+        cards = self._visible_cards()
+        count = sum(card.check.isChecked() for card in cards)
+        self._select_all.setEnabled(bool(cards))
+        self._select_all.setText("取消全选" if cards and count == len(cards) else "全选")
+        self._delete.setText(f"删除所选（{count}）")
+        self._delete.setEnabled(count > 0)
+
+    def _delete_selected(self) -> None:
+        self._confirm_delete([card.entry for card in self._visible_cards() if card.check.isChecked()])
+
+    @Slot(object)
+    def _delete_one(self, entry: HistoryEntry) -> None:
+        self._confirm_delete([entry])
+
+    def _confirm_delete(self, entries: list[HistoryEntry]) -> None:
+        if not entries or self._delete_worker or self._favorite_worker:
+            return
+        current = self._settings.last_wallpaper_path
+        targets = [entry for entry in entries if not current or Path(current) not in entry.copies]
+        if not targets:
+            self.message.emit("当前壁纸正在使用，请先更换壁纸。", "error")
+            return
+        files = sum(len(entry.copies) for entry in targets)
+        saved = sum(entry.favorite for entry in targets)
+        prompt = f"永久删除 {len(targets)} 张壁纸及其相同副本（共 {files} 个图片文件）？"
+        if saved:
+            prompt += f"\n其中 {saved} 张已收藏，收藏副本也会删除。"
+        if len(targets) != len(entries):
+            prompt += "\n将跳过正在使用的壁纸。"
+        answer = QMessageBox.question(self, "删除壁纸", prompt,
+                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                      QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if current != self._settings.last_wallpaper_path:
+            self.message.emit("当前壁纸已更换，请重新确认删除。", "error")
+            return
+        self.setEnabled(False)
+        self._delete_worker = Worker(delete_history, entries, current)
+        self._delete_worker.signals.finished.connect(self._deleted)
+        self._delete_worker.signals.failed.connect(self._delete_failed)
+        QThreadPool.globalInstance().start(self._delete_worker)
+
+    def _finish_delete(self) -> None:
+        self._delete_worker = None
+        self._manage.setChecked(False)
+        self.setEnabled(True)
+        self.refresh()
+
+    @Slot(object)
+    def _deleted(self, result: tuple[int, int, int]) -> None:
+        deleted, skipped, failed = result
+        self._finish_delete()
+        message = f"已删除 {deleted} 张壁纸"
+        if skipped:
+            message += "，已跳过当前壁纸"
+        if failed:
+            message += f"，{failed} 张删除失败"
+        self.message.emit(message, "error" if failed else "success")
+
+    @Slot(str, str)
+    def _delete_failed(self, _kind: str, _message: str) -> None:
+        self._finish_delete()
+        self.message.emit("删除失败，请检查存储目录。", "error")
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -322,6 +465,10 @@ class HistoryPage(QWidget):
                     previous.pop(entry.path)
                 else:
                     card = HistoryCard(entry)
+                    card.set_managing(self._manage.isChecked())
+                    card.check.toggled.connect(card.update)
+                    card.check.toggled.connect(self._update_selection)
+                    card.delete_requested.connect(self._delete_one)
                     card.favorite_requested.connect(self._toggle_favorite)
                     card.wallpaper_requested.connect(self.wallpaper_requested.emit)
                 cards.append(card)
@@ -333,6 +480,7 @@ class HistoryPage(QWidget):
         self._relayout()
 
     def _relayout(self) -> None:
+        self._update_selection()
         saved_only = self._filter.value() == "saved"
         columns = self._column_count()
         for index in range(max(self._columns, columns)):
