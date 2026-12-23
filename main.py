@@ -112,9 +112,10 @@ def main() -> int:
 
     from app.single_instance import SingleInstance
 
+    start_minimized = "--minimized" in sys.argv
     guard = SingleInstance("LuminaWallpaper-SingleInstance")
     try:
-        if not guard.acquire():
+        if not guard.acquire(activate_existing=not start_minimized):
             return 0
     except OSError as exc:
         QMessageBox.critical(None, "流光壁纸", f"无法启动单实例服务。\n\n{exc}")
@@ -143,27 +144,17 @@ def main() -> int:
         )
 
     tray: TrayController | None = None
-    # 托盘不可用时不能把窗口藏起来，否则用户没有入口重新打开应用。
     from PySide6.QtWidgets import QSystemTrayIcon
 
-    # 低权限模式不挂托盘：确保用户点关闭就能真正退出，避免重新启动时被单实例拦住。
-    if not low_integrity and QSystemTrayIcon.isSystemTrayAvailable():
-        controller = TrayController(window)
-        if controller.available:
-            tray = controller
-            window.attach_tray(controller)
-    if tray is None:
-        window.tray = None
+    # Windows 登录时托盘可能还没就绪，Qt 会在托盘就绪后注册图标。
+    may_wait_for_tray = sys.platform == "win32" and start_minimized
+    if not low_integrity and (may_wait_for_tray or QSystemTrayIcon.isSystemTrayAvailable()):
+        tray = TrayController(window)
+        window.attach_tray(tray)
 
     guard.activated.connect(window.show_window)
 
-    start_hidden = (
-        "--minimized" in sys.argv
-        and tray is not None
-        and settings.has_key
-        and not low_integrity
-    )
-    if start_hidden:
+    if start_minimized and tray is not None:
         logger.info("以托盘模式启动")
     else:
         window.show()

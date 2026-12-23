@@ -44,7 +44,6 @@ class TrayController(QObject):
     def __init__(self, window: QWidget):
         super().__init__(window)
         self.window = window
-        self.available = QSystemTrayIcon.isSystemTrayAvailable()
         icon = app_icon()
         if icon.isNull():
             icon = _fallback_icon()
@@ -103,8 +102,7 @@ class TrayController(QObject):
 
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self._on_activated)
-        if self.available:
-            self.tray.show()
+        self.tray.show()
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (
@@ -145,7 +143,7 @@ class TrayController(QObject):
         self.frequency_menu.setEnabled(True)
 
     def show_message(self, title: str, message: str) -> None:
-        if not self.available:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         try:
             self.tray.showMessage(

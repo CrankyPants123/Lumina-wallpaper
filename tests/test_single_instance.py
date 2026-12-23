@@ -8,7 +8,8 @@ import pytest
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows named mutex")
-def test_concurrent_launches_keep_one_instance_and_activate_it():
+@pytest.mark.parametrize("activate_existing", [True, False])
+def test_concurrent_launches_keep_one_instance(activate_existing):
     program = """
 import sys
 import time
@@ -31,7 +32,7 @@ guard.server.listen = delayed_listen
 guard.activated.connect(activated)
 print("ready", flush=True)
 sys.stdin.readline()
-if guard.acquire():
+if guard.acquire(activate_existing=sys.argv[2] == "show"):
     print("primary", flush=True)
     QTimer.singleShot(3000, app.quit)
     app.exec()
@@ -45,7 +46,7 @@ else:
     try:
         for _ in range(2):
             child = subprocess.Popen(
-                [sys.executable, "-c", program, name],
+                [sys.executable, "-c", program, name, "show" if activate_existing else "silent"],
                 cwd=root,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
@@ -64,7 +65,8 @@ else:
             stdout, stderr = child.communicate(timeout=10)
             assert child.returncode == 0, stderr
             outcomes.append(stdout.splitlines())
-        assert sorted(outcomes) == [["primary", "activated"], ["secondary"]]
+        primary = ["primary", "activated"] if activate_existing else ["primary"]
+        assert sorted(outcomes) == [primary, ["secondary"]]
     finally:
         for child in children:
             if child.poll() is None:

@@ -45,21 +45,23 @@ class SingleInstance(QObject):
         self.server = QLocalServer(self)
         self.server.newConnection.connect(self._accept_connections)
 
-    def acquire(self) -> bool:
+    def acquire(self, *, activate_existing: bool = True) -> bool:
         if self.server.isListening():
             return True
 
         if sys.platform == "win32":
             if not self._claim_mutex():
-                self._wait_for_running()
+                if activate_existing:
+                    self._wait_for_running()
                 return False
         elif sys.platform.startswith("linux"):
             if not self._claim_file_lock():
-                self._wait_for_running()
+                if activate_existing:
+                    self._wait_for_running()
                 return False
 
         # 兼容升级前只使用本地套接字的运行中实例。
-        if self._notify_running():
+        if self._notify_running(activate=activate_existing):
             self.close()
             return False
 
@@ -123,16 +125,17 @@ class SingleInstance(QObject):
             _kernel32.CloseHandle(self._mutex)
             self._mutex = None
 
-    def _notify_running(self) -> bool:
+    def _notify_running(self, *, activate: bool = True) -> bool:
         probe = QLocalSocket()
         probe.connectToServer(self.name)
         if not probe.waitForConnected(100):
             return False
 
-        probe.write(b"show")
-        probe.flush()
-        if probe.bytesToWrite() and not probe.waitForBytesWritten(100):
-            LOGGER.debug("无法向已运行的实例发送唤醒请求")
+        if activate:
+            probe.write(b"show")
+            probe.flush()
+            if probe.bytesToWrite() and not probe.waitForBytesWritten(100):
+                LOGGER.debug("无法向已运行的实例发送唤醒请求")
         probe.disconnectFromServer()
         return True
 
